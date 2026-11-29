@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 # jobs/word_of_the_day.py
+import hashlib
 import logging
 import random
 import datetime as dt
@@ -122,6 +123,98 @@ WORD_LIST: list[tuple[str, str, str]] = [
     ("worthwhile", "de moeite waard", "Elke inspanning die je levert is de moeite waard."),
 ]
 
+# English word of the day: our own definitions, written for B1 learners.
+# word: (part of speech, definition, example sentence)
+EN_DEFINITIONS: dict[str, tuple[str, str, str]] = {
+    "acknowledge": ("verb", "to say or show that you know something is true", "She acknowledged that she was late."),
+    "adjust": ("verb", "to change something a little so it works better", "I adjusted my chair so I could sit up straight."),
+    "assume": ("verb", "to think something is true without being sure", "I assumed the shop was open on Sunday."),
+    "boundary": ("noun", "a limit that shows what is OK for you and what is not", "It's healthy to set boundaries at work."),
+    "brief": ("adjective", "short, taking only a little time", "We had a brief chat before the meeting."),
+    "capable": ("adjective", "able to do something well", "You are capable of more than you think."),
+    "challenge": ("noun", "something new or difficult that tests your skills", "Speaking on the phone is a challenge for many learners."),
+    "commit": ("verb", "to promise to give your time or effort to something", "He committed to practising for ten minutes every day."),
+    "confident": ("adjective", "sure that you can do something well", "She felt more confident after a month of practice."),
+    "consequence": ("noun", "a result of something you did", "Missing the bus had one consequence: I was late for work."),
+    "consistent": ("adjective", "doing something the same way every time", "Small, consistent practice works better than one long session."),
+    "context": ("noun", "the situation around a word or event that helps you understand it", "You can often guess a new word from the context."),
+    "contribute": ("verb", "to give something, like ideas or help, together with others", "Everyone contributed an idea to the plan."),
+    "convince": ("verb", "to make someone believe or agree with something", "She convinced me to join the conversation."),
+    "cope": ("verb", "to deal with a difficult situation", "How do you cope with stress at work?"),
+    "criticism": ("noun", "words that point out what is wrong or could be better", "Good criticism helps you improve."),
+    "curious": ("adjective", "wanting to know or learn more about something", "I'm curious about life in other countries."),
+    "deadline": ("noun", "the latest time by which something must be done", "The deadline for the report is Friday."),
+    "decision": ("noun", "a choice you make after thinking about it", "Moving abroad was a big decision."),
+    "dedicated": ("adjective", "giving a lot of time and energy to something", "She is a dedicated student who never misses a lesson."),
+    "depend": ("verb", "to change because of something else (depend on)", "Our plans depend on the weather."),
+    "determine": ("verb", "to decide or find out something", "Your effort will determine your progress."),
+    "disappointment": ("noun", "the sad feeling when something is not as good as you hoped", "The cancelled trip was a big disappointment."),
+    "distraction": ("noun", "something that takes your attention away", "My phone is my biggest distraction."),
+    "effort": ("noun", "the energy you use to do something", "Learning a language takes time and effort."),
+    "embarrassed": ("adjective", "feeling shy or uncomfortable because of something you did", "I was embarrassed when I forgot her name."),
+    "encourage": ("verb", "to give someone confidence or support to do something", "My teacher encouraged me to speak more."),
+    "engage": ("verb", "to take part in something or get someone's attention", "Try to engage in the conversation, even with short answers."),
+    "exhausted": ("adjective", "very, very tired", "I was exhausted after the long day."),
+    "expectation": ("noun", "what you think or hope will happen", "Keep your expectations realistic when you start."),
+    "experience": ("noun", "knowledge or skill you get from doing something", "She has a lot of experience with children."),
+    "express": ("verb", "to show a feeling or idea in words or actions", "It's hard to express your feelings in a new language."),
+    "failure": ("noun", "a result where something did not work", "One failure doesn't mean you should stop trying."),
+    "familiar": ("adjective", "known to you because you have seen or heard it before", "This song sounds familiar."),
+    "flexible": ("adjective", "able to change easily", "My working hours are flexible."),
+    "focus": ("verb", "to give all your attention to one thing", "Focus on one new word at a time."),
+    "frustrated": ("adjective", "annoyed because you can't do or change something", "He felt frustrated when nobody understood him."),
+    "genuine": ("adjective", "real and honest, not fake", "She showed genuine interest in my story."),
+    "grateful": ("adjective", "feeling thankful", "I'm grateful for your help."),
+    "hesitate": ("verb", "to stop for a moment before you do or say something", "He hesitated before answering the question."),
+    "honest": ("adjective", "telling the truth", "Thank you for your honest answer."),
+    "ignore": ("verb", "to not pay attention to something or someone", "Try to ignore small mistakes and keep talking."),
+    "impact": ("noun", "a strong effect on something or someone", "Daily practice had a big impact on my speaking."),
+    "impatient": ("adjective", "not happy to wait", "Don't be impatient with yourself. Progress takes time."),
+    "improve": ("verb", "to get better, or make something better", "My English improved a lot this year."),
+    "influence": ("noun", "the power to change how someone thinks or acts", "My friends had a big influence on my choices."),
+    "interrupt": ("verb", "to stop someone while they are talking", "Sorry to interrupt, but can I ask a question?"),
+    "involve": ("verb", "to include something or someone as a part", "The job involves a lot of travel."),
+    "isolated": ("adjective", "alone, without contact with other people", "She felt isolated when she first moved here."),
+    "manage": ("verb", "to succeed in doing something difficult", "I managed to finish the book in English."),
+    "mention": ("verb", "to say something briefly", "He mentioned that he likes cooking."),
+    "motivated": ("adjective", "wanting to do something and working hard for it", "I feel motivated after a good conversation."),
+    "nervous": ("adjective", "a bit worried or afraid about something", "I always feel nervous before I speak in a group."),
+    "observe": ("verb", "to watch something carefully", "Observe how native speakers start a conversation."),
+    "overcome": ("verb", "to deal with a problem and get past it", "She overcame her fear of speaking."),
+    "patience": ("noun", "the ability to wait calmly", "Learning a language needs patience."),
+    "perspective": ("noun", "a way of thinking about something", "Travel gave me a new perspective on life."),
+    "polite": ("adjective", "kind and respectful in the way you speak and act", "It's polite to say thank you."),
+    "prepare": ("verb", "to get ready for something", "I prepared a few questions before the call."),
+    "progress": ("noun", "the process of getting better over time", "Look back and you'll see your progress."),
+    "react": ("verb", "to say or do something because of what happened", "How did she react to the news?"),
+    "realistic": ("adjective", "based on what is possible", "Set a realistic goal, like ten minutes a day."),
+    "recognize": ("verb", "to know someone or something because you have seen it before", "I recognized her voice right away."),
+    "reflect": ("verb", "to think carefully about something", "Take a minute to reflect on what you learned today."),
+    "relationship": ("noun", "the way two people or groups are connected", "They have a good relationship with their neighbours."),
+    "relevant": ("adjective", "connected to what you are talking about", "Please ask questions that are relevant to the topic."),
+    "reluctant": ("adjective", "not wanting to do something", "He was reluctant to speak at first."),
+    "responsible": ("adjective", "having the job of taking care of something", "She is responsible for the team's schedule."),
+    "routine": ("noun", "the things you usually do, in the same order", "Speaking practice is part of my morning routine."),
+    "sensitive": ("adjective", "easily upset, or aware of other people's feelings", "Be sensitive to how others feel."),
+    "situation": ("noun", "everything that is happening at a certain time and place", "What would you do in this situation?"),
+    "skill": ("noun", "an ability you get through practice", "Listening is an important skill."),
+    "solution": ("noun", "a way to solve a problem", "We found a simple solution."),
+    "straightforward": ("adjective", "easy to understand or do", "The instructions were straightforward."),
+    "struggle": ("verb", "to try hard to do something difficult", "I struggle to understand fast speakers."),
+    "support": ("verb", "to help someone, often by being kind", "My family supports my studies."),
+    "surprised": ("adjective", "feeling something unexpected has happened", "I was surprised how much I understood."),
+    "tendency": ("noun", "something you often do or that often happens", "I have a tendency to speak too fast."),
+    "trust": ("verb", "to believe someone is honest and good", "I trust my teacher's advice."),
+    "uncomfortable": ("adjective", "not relaxed, a little worried or embarrassed", "Silence can feel uncomfortable at first."),
+    "unexpected": ("adjective", "not planned or not thought likely", "We had an unexpected visitor."),
+    "unique": ("adjective", "different from everyone or everything else", "Every learner's path is unique."),
+    "valuable": ("adjective", "very useful or important", "Your feedback is valuable to me."),
+    "willing": ("adjective", "happy or ready to do something", "Are you willing to try something new?"),
+    "withdraw": ("verb", "to move back or stop taking part", "He withdrew from the conversation when he felt unsure."),
+    "wonder": ("verb", "to think about something and want to know more", "I wonder what the weather will be like tomorrow."),
+    "worthwhile": ("adjective", "worth the time or effort", "Every conversation is worthwhile, even a short one."),
+}
+
 
 def _get_tz() -> ZoneInfo | None:
     try:
@@ -146,45 +239,48 @@ async def fetch_definition(word: str) -> dict | None:
         return None
 
 
+def _stable_index(date_str: str, size: int) -> int:
+    """Same index for the same date, every run. Python's hash() changes per process."""
+    return int(hashlib.sha256(date_str.encode()).hexdigest(), 16) % size
+
+
 def _pick_word(date_str: str) -> tuple[str, str, str]:
-    """Pick a word deterministically by date so EN and NL get the same word."""
-    idx = hash(date_str) % len(WORD_LIST)
-    return WORD_LIST[idx]
+    """Pick a word by date: the same word all day, also after a restart."""
+    return WORD_LIST[_stable_index(date_str, len(WORD_LIST))]
 
 
 def build_en_embed(word: str, data: dict | None, date_str: str) -> discord.Embed:
+    """Our own learner definition always shows. The online dictionary only adds
+    pronunciation and similar words when it answers."""
     embed = discord.Embed(title=f"Word of the day: {word.lower()}")
-
+    phonetic = ""
+    synonyms: list[str] = []
     if data:
-        phonetic = next(
-            (p["text"] for p in data.get("phonetics", []) if p.get("text")), ""
-        )
-        if phonetic:
-            embed.description = phonetic
+        phonetic = next((p["text"] for p in data.get("phonetics", []) if p.get("text")), "")
+        for meaning in data.get("meanings", []):
+            synonyms += [x for x in meaning.get("synonyms", []) if x not in synonyms]
+    if phonetic:
+        embed.description = phonetic
 
-        meanings = data.get("meanings", [])
-        shown = 0
-        for meaning in meanings:
-            if shown >= 2:
-                break
-            part = meaning.get("partOfSpeech", "")
+    own = EN_DEFINITIONS.get(word.lower())
+    if own:
+        part, definition, example = own
+        value = f"{definition}\n*\"{example}\"*"
+        if synonyms:
+            value += f"\nSimilar: {', '.join(synonyms[:3])}"
+        embed.add_field(name=part, value=value, inline=False)
+    elif data:
+        # A word without our own definition: fall back to the online dictionary.
+        for meaning in data.get("meanings", [])[:2]:
             defs = meaning.get("definitions", [])
             if not defs:
                 continue
             d = defs[0]
-            definition = d.get("definition", "")
-            example = d.get("example", "")
-            synonyms = meaning.get("synonyms", [])[:3]
-
-            value = definition
-            if example:
-                value += f"\n*\"{example}\"*"
-            if synonyms:
-                value += f"\nSimilar: {', '.join(synonyms)}"
-
-            embed.add_field(name=part, value=value, inline=False)
-            shown += 1
-    else:
+            value = d.get("definition", "")
+            if d.get("example"):
+                value += f"\n*\"{d['example']}\"*"
+            embed.add_field(name=meaning.get("partOfSpeech", ""), value=value, inline=False)
+    if not embed.fields:
         embed.description = "No definition found for this word."
 
     embed.add_field(
@@ -192,7 +288,7 @@ def build_en_embed(word: str, data: dict | None, date_str: str) -> discord.Embed
         value="Use this word in a sentence in the chat.",
         inline=False,
     )
-    embed.set_footer(text=f"{date_str} | dictionaryapi.dev")
+    embed.set_footer(text=date_str)
     return embed
 
 
@@ -591,8 +687,7 @@ NL_WORD_LIST: list[tuple[str, str, str, str, str]] = [
 
 
 def _pick_nl_word(date_str: str) -> tuple[str, str, str, str, str]:
-    idx = hash(date_str) % len(NL_WORD_LIST)
-    return NL_WORD_LIST[idx]
+    return NL_WORD_LIST[_stable_index(date_str, len(NL_WORD_LIST))]
 
 
 def build_nl_embed_v2(
