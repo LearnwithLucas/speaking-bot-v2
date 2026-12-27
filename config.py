@@ -69,7 +69,7 @@ def get_settings() -> Settings:
         speak_now_category_id=req_int("SPEAK_NOW_CATEGORY_ID"),
         announcements_channel_id=req_int("ANNOUNCEMENTS_CHANNEL_ID"),
         english_learner_role_id=req_int("ENGLISH_LEARNER_ROLE_ID"),
-        afk_channel_id=opt_int("AFK_CHANNEL_ID"),
+        afk_channel_id=opt_int("AFK_CHANNEL_ID") or 1456557885285994506,  # EN AFK channel
         nudge_days=os.getenv("NUDGE_DAYS", "MON,FRI").strip(),
         nudge_time=os.getenv("NUDGE_TIME", "15:00").strip(),
         debug_commands=_parse_bool(os.getenv("DEBUG_COMMANDS", "0"), default=False),

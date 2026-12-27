@@ -33,6 +33,7 @@ from jobs.winback import WinbackJob
 from jobs.cafe_hour import CafeHour
 from jobs.server_tag import ServerTag
 from jobs.update_dm import UpdateDM, UpdateOptOutView
+from jobs.afk_mover import AfkMover
 from jobs.weekly_tip import WeeklyTip
 from voice.table_tools import TableTools
 from jobs.session_reminder import SessionReminderJob
@@ -423,6 +424,14 @@ class SpeakingBot(commands.Bot):
         # Daily Café Hour (EN only). Does nothing unless CAFE_HOUR_ENABLED=true.
         if getattr(self, "cafe_hour", None) is None:
             self.cafe_hour = CafeHour(bot=self, repo=self.repo, guild_id=self.guild_id)
+
+        # Move idle members to the AFK channel (EN only). Off unless AFK_MOVE_ENABLED=true.
+        if getattr(self, "afk_mover", None) is None:
+            self.afk_mover = AfkMover(
+                bot=self,
+                guild_id=self.guild_id,
+                is_table=self.tracker._is_target_voice_channel,
+            )
 
         # Win-back: one DM after 14 days without voice time (daily, 17:07 Amsterdam).
         if self._winback is None:
