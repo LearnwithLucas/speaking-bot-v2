@@ -193,7 +193,7 @@ class PartnerPlanTimeView(discord.ui.View):
         embed = discord.Embed(
             title="Plan a speaking time" if not self.is_nl else "Plan een spreekmoment",
             description=(
-                f"{interaction.user.mention} is looking for a speaking partner **{label}**.\n\n"
+                f"**{discord.utils.escape_markdown(_display_name(interaction.user))}** is looking for a speaking partner **{label}**.\n\n"
                 "Click **I might join** if you want to join. It only helps people find each other, so you are not promising anything."
                 if not self.is_nl
                 else f"{interaction.user.mention} zoekt een spreekpartner **{label}**.\n\n"
