@@ -365,13 +365,7 @@ class SpeakingBot(commands.Bot):
         except Exception:
             log.exception("PrivateLessons: failed to publish NL supported")
 
-        # Ask Jerry hub
-        if self._ask_jerry_publisher:
-            try:
-                await self._ask_jerry_publisher.publish(self.guild_id)
-            except Exception:
-                log.exception("AskJerry: failed to publish EN hub")
-            # NL hub removed: #help-desk-jerry was deleted in the Jan 2027 NL server cleanup.
+        # Ask Jerry hubs removed: #help-desk (EN) and #help-desk-jerry (NL) were deleted in Jan 2027.
 
         # Daily chat question
         if self._chat_jerry_publisher and not self._daily_question_job:
