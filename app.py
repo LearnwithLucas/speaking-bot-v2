@@ -371,11 +371,7 @@ class SpeakingBot(commands.Bot):
                 await self._ask_jerry_publisher.publish(self.guild_id)
             except Exception:
                 log.exception("AskJerry: failed to publish EN hub")
-            if self.dutch_guild_id:
-                try:
-                    await self._ask_jerry_publisher.publish_dutch(self.dutch_guild_id)
-                except Exception:
-                    log.exception("AskJerry: failed to publish NL hub")
+            # NL hub removed: #help-desk-jerry was deleted in the Jan 2027 NL server cleanup.
 
         # Daily chat question
         if self._chat_jerry_publisher and not self._daily_question_job:
