@@ -2,7 +2,8 @@ from __future__ import annotations
 
 # jobs/cafe_hour.py
 #
-# Daily Café Hour (EN server only). One fixed time when members know others
+# Daily Café Hour, one instance per server (EN, and NL as "Café-uur" once
+# NL_CAFE_HOUR_ENABLED=true). One fixed time when members know others
 # will be in voice, run entirely by the bot:
 #
 #   - keeps exactly one upcoming Discord event ("Café Hour: speak English together")
@@ -27,15 +28,8 @@ from zoneinfo import ZoneInfo
 import discord
 from discord.ext import tasks
 
-from commands.topics import EN_TOPICS
-from config import (
-    CAFE_HOUR_ANNOUNCE_CHANNEL_ID,
-    CAFE_HOUR_DURATION_MIN,
-    CAFE_HOUR_ENABLED,
-    CAFE_HOUR_TIME,
-    CAFE_HOUR_VOICE_CHANNEL_ID,
-)
-from jobs.partner_finder import I_WANT_TO_SPEAK_ROLE_ID
+from commands.topics import EN_TOPICS, NL_TOPICS
+from config import Server
 
 log = logging.getLogger("jobs.cafe_hour")
 
@@ -45,11 +39,30 @@ FOLLOWUP_MINUTES = 30
 MIN_SPEAKER_SECONDS = 3 * 60
 TOPIC_NO_REPEAT_DAYS = 14
 
-EVENT_NAME = "Café Hour: speak English together"
-EVENT_DESCRIPTION = (
-    "Join Open Conversation at this time. Other learners will be there. "
-    "No teacher, no pressure. Just practise speaking. Press Interested to get a reminder."
-)
+TEXTS = {
+    False: {
+        "event_name": "Café Hour: speak English together",
+        "event_description": (
+            "Join Open Conversation at this time. Other learners will be there. "
+            "No teacher, no pressure. Just practise speaking. Press Interested to get a reminder."
+        ),
+        "reminder": "Café Hour starts in 15 minutes in <#{voice}>.\nToday's topic: **{label}**. Come for 10 minutes or stay the whole hour.",
+        "started": "☕ **Café Hour has started.** Today's topic: **{label}**",
+        "pick": "Pick one question and start. One sentence is enough.",
+        "halfway": "☕ **Halfway there.** One more question:\n{question}\n{hint}",
+    },
+    True: {
+        "event_name": "Café-uur: samen Nederlands spreken",
+        "event_description": (
+            "Kom op dit moment naar Open Gesprek. Dan zijn er ook andere leerlingen. "
+            "Geen docent, geen druk. Gewoon oefenen met spreken. Druk op Geïnteresseerd voor een herinnering."
+        ),
+        "reminder": "Het Café-uur begint over 15 minuten in <#{voice}>.\nHet onderwerp van vandaag: **{label}**. Kom 10 minuten of blijf het hele uur.",
+        "started": "☕ **Het Café-uur is begonnen.** Het onderwerp van vandaag: **{label}**",
+        "pick": "Kies een vraag en begin. Eén zin is genoeg.",
+        "halfway": "☕ **Halverwege.** Nog een vraag:\n{question}\n{hint}",
+    },
+}
 
 # bot_kv keys (EN guild)
 KV_EVENT = "cafe_hour_event"            # {"id": event_id, "start": epoch}
@@ -75,10 +88,10 @@ def session_start_for(now: dt.datetime, at: dt.time, duration_min: int) -> dt.da
     return dt.datetime.combine(local.date() + dt.timedelta(days=1), at, tzinfo=TZ)
 
 
-def pick_topic(recent: dict[str, int], rng: random.Random | None = None) -> str:
+def pick_topic(recent: dict[str, int], rng: random.Random | None = None, topics: dict | None = None) -> str:
     """A topic not used in the last 14 days; with only 10 topics, the one used longest ago."""
     rng = rng or random.Random()
-    keys = list(EN_TOPICS)
+    keys = list(topics if topics is not None else EN_TOPICS)
     unused = [k for k in keys if k not in recent]
     if unused:
         return rng.choice(unused)
@@ -86,34 +99,42 @@ def pick_topic(recent: dict[str, int], rng: random.Random | None = None) -> str:
 
 
 class CafeHour:
-    def __init__(self, *, bot: discord.Client, repo: Any, guild_id: int) -> None:
+    def __init__(self, *, bot: discord.Client, repo: Any, server: Server) -> None:
         self.bot = bot
         self.repo = repo
-        self.guild_id = guild_id
-        self.at = parse_time(CAFE_HOUR_TIME)
-        self.duration = CAFE_HOUR_DURATION_MIN
+        self.server = server
+        self.guild_id = server.guild_id
+        self.is_nl = server.is_nl
+        self.topics = NL_TOPICS if server.is_nl else EN_TOPICS
+        self.texts = TEXTS[server.is_nl]
+        self.voice_channel_id = server.cafe_hour_voice_channel_id
+        self.announce_channel_id = server.cafe_hour_announce_channel_id
+        self.ping_role_id = server.speaking_ping_role_id
+        self.at = parse_time(server.cafe_hour_time)
+        self.duration = server.cafe_hour_duration_min
         self.enabled = self._config_ok()
         self._warned: set[str] = set()
         if self.enabled:
             self._tick.start()
-            log.info("CafeHour: on, daily at %s for %s min", CAFE_HOUR_TIME, self.duration)
+            log.info("CafeHour [%s]: on, daily at %s for %s min", server.label, server.cafe_hour_time, self.duration)
 
     def _config_ok(self) -> bool:
-        if not CAFE_HOUR_ENABLED:
-            log.info("CafeHour: off (CAFE_HOUR_ENABLED is not true)")
+        prefix = "NL_" if self.is_nl else ""
+        if not self.server.cafe_hour_enabled:
+            log.info("CafeHour [%s]: off (%sCAFE_HOUR_ENABLED is not true)", self.server.label, prefix)
             return False
         missing = [
-            name
+            prefix + name
             for name, ok in (
                 ("CAFE_HOUR_TIME", self.at is not None),
                 ("CAFE_HOUR_DURATION_MIN", self.duration > 0),
-                ("CAFE_HOUR_VOICE_CHANNEL_ID", bool(CAFE_HOUR_VOICE_CHANNEL_ID)),
-                ("CAFE_HOUR_ANNOUNCE_CHANNEL_ID", bool(CAFE_HOUR_ANNOUNCE_CHANNEL_ID)),
+                ("self.voice_channel_id", bool(self.voice_channel_id)),
+                ("self.announce_channel_id", bool(self.announce_channel_id)),
             )
             if not ok
         ]
         if missing:
-            log.warning("CafeHour: off, missing or invalid: %s", ", ".join(missing))
+            log.warning("CafeHour [%s]: off, missing or invalid: %s", self.server.label, ", ".join(missing))
             return False
         return True
 
@@ -152,8 +173,8 @@ class CafeHour:
             return state
         since = int((start - dt.timedelta(days=TOPIC_NO_REPEAT_DAYS)).timestamp())
         recent = await self.repo.cafe_hour_recent_topics(self.guild_id, since)
-        topic = pick_topic(recent)
-        questions = random.sample(range(len(EN_TOPICS[topic]["questions"])), 3)
+        topic = pick_topic(recent, topics=self.topics)
+        questions = random.sample(range(len(self.topics[topic]["questions"])), 3)
         state.update({"topic": topic, "questions": questions})
         start_epoch = int(start.timestamp())
         await self._save_state(start_epoch, state)
@@ -251,14 +272,14 @@ class CafeHour:
         if start <= dt.datetime.now(tz=TZ):
             return  # Discord can't schedule an event in the past; tomorrow's gets created after this one.
 
-        channel = guild.get_channel(CAFE_HOUR_VOICE_CHANNEL_ID)
+        channel = guild.get_channel(self.voice_channel_id)
         if not isinstance(channel, (discord.VoiceChannel, discord.StageChannel)):
-            self._warn_once("voice_channel", "CafeHour: voice channel %s not found", CAFE_HOUR_VOICE_CHANNEL_ID)
+            self._warn_once("voice_channel", "CafeHour: voice channel %s not found", self.voice_channel_id)
             return
         try:
             event = await guild.create_scheduled_event(
-                name=EVENT_NAME,
-                description=EVENT_DESCRIPTION,
+                name=self.texts["event_name"],
+                description=self.texts["event_description"],
                 start_time=start,
                 end_time=end,
                 channel=channel,
@@ -318,7 +339,7 @@ class CafeHour:
                         self._warn_once("end_event", "CafeHour: can't end the event (%s)", e)
 
         speakers, seconds = await self.repo.voice_speakers_in_window(
-            self.guild_id, CAFE_HOUR_VOICE_CHANNEL_ID, start_epoch, end_epoch, MIN_SPEAKER_SECONDS
+            self.guild_id, self.voice_channel_id, start_epoch, end_epoch, MIN_SPEAKER_SECONDS
         )
         day = dt.datetime.fromtimestamp(start_epoch, tz=TZ).date().isoformat()
         await self.repo.cafe_hour_session_upsert(
@@ -336,30 +357,30 @@ class CafeHour:
     # Posts
     # -------------------------
     def reminder_text(self, state: dict[str, Any]) -> str:
-        label = EN_TOPICS[state["topic"]]["label"]
-        return (
-            f"<@&{I_WANT_TO_SPEAK_ROLE_ID}> Café Hour starts in 15 minutes in <#{CAFE_HOUR_VOICE_CHANNEL_ID}>.\n"
-            f"Today's topic: **{label}**. Come for 10 minutes or stay the whole hour."
-        )
+        label = self.topics[state["topic"]]["label"]
+        text = self.texts["reminder"].format(voice=self.voice_channel_id, label=label)
+        if self.ping_role_id:
+            text = f"<@&{self.ping_role_id}> {text}"
+        return text
 
     def topic_text(self, state: dict[str, Any]) -> str:
-        topic = EN_TOPICS[state["topic"]]
+        topic = self.topics[state["topic"]]
         q = [topic["questions"][i] for i in state["questions"][:2]]
-        lines = [f"☕ **Café Hour has started.** Today's topic: **{topic['label']}**", ""]
+        lines = [self.texts["started"].format(label=topic["label"]), ""]
         for n, (question, hint) in enumerate(q, start=1):
             lines.append(f"{n}. {question}")
             lines.append(f"   {hint}")
-        lines += ["", "Pick one question and start. One sentence is enough."]
+        lines += ["", self.texts["pick"]]
         return "\n".join(lines)
 
     def followup_text(self, state: dict[str, Any]) -> str:
-        question, hint = EN_TOPICS[state["topic"]]["questions"][state["questions"][2]]
-        return f"☕ **Halfway there.** One more question:\n{question}\n{hint}"
+        question, hint = self.topics[state["topic"]]["questions"][state["questions"][2]]
+        return self.texts["halfway"].format(question=question, hint=hint)
 
     async def _post_reminder(self, guild: discord.Guild, state: dict[str, Any]) -> None:
-        channel = guild.get_channel(CAFE_HOUR_ANNOUNCE_CHANNEL_ID)
+        channel = guild.get_channel(self.announce_channel_id)
         if not isinstance(channel, discord.TextChannel):
-            self._warn_once("announce_channel", "CafeHour: announce channel %s not found", CAFE_HOUR_ANNOUNCE_CHANNEL_ID)
+            self._warn_once("announce_channel", "CafeHour: announce channel %s not found", self.announce_channel_id)
             return
         old_id = await self.repo.kv_get(self.guild_id, KV_REMINDER_MSG)
         if old_id:
@@ -367,7 +388,7 @@ class CafeHour:
                 await channel.get_partial_message(int(old_id)).delete()
             except Exception:
                 pass
-        role = guild.get_role(I_WANT_TO_SPEAK_ROLE_ID)
+        role = guild.get_role(self.ping_role_id) if self.ping_role_id else None
         try:
             message = await channel.send(
                 self.reminder_text(state),
@@ -379,10 +400,10 @@ class CafeHour:
             self._warn_once("reminder", "CafeHour: can't post the reminder (%s)", e)
 
     async def _voice_chat(self, guild: discord.Guild) -> discord.VoiceChannel | None:
-        channel = guild.get_channel(CAFE_HOUR_VOICE_CHANNEL_ID)
+        channel = guild.get_channel(self.voice_channel_id)
         if isinstance(channel, discord.VoiceChannel):
             return channel
-        self._warn_once("voice_channel", "CafeHour: voice channel %s not found", CAFE_HOUR_VOICE_CHANNEL_ID)
+        self._warn_once("voice_channel", "CafeHour: voice channel %s not found", self.voice_channel_id)
         return None
 
     async def _post_topic(self, guild: discord.Guild, state: dict[str, Any]) -> None:
@@ -422,8 +443,8 @@ class CafeHour:
 
     async def preview(self) -> tuple[str, str, str]:
         """Reminder, topic and follow-up text for a test run. Stores nothing."""
-        state = {"topic": pick_topic({}), "questions": []}
-        state["questions"] = random.sample(range(len(EN_TOPICS[state["topic"]]["questions"])), 3)
+        state = {"topic": pick_topic({}, topics=self.topics), "questions": []}
+        state["questions"] = random.sample(range(len(self.topics[state["topic"]]["questions"])), 3)
         return self.reminder_text(state), self.topic_text(state), self.followup_text(state)
 
     async def status(self) -> dict[str, Any]:
@@ -434,7 +455,7 @@ class CafeHour:
         return {
             "next": start,
             "skipped": bool(start and await self.is_skipped(int(start.timestamp()))),
-            "topic": EN_TOPICS[state["topic"]]["label"] if state.get("topic") else None,
+            "topic": self.topics[state["topic"]]["label"] if state.get("topic") else None,
             "recent": held,
         }
 

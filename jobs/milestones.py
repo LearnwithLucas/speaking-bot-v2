@@ -18,7 +18,7 @@ import discord
 
 import asyncio
 
-from config import MILESTONE_ANNOUNCE_CHANNEL_ID, MILESTONE_ROLES
+from config import MILESTONE_ROLES, Server
 from db.repo import Repo
 
 log = logging.getLogger("jobs.milestones")
@@ -91,12 +91,15 @@ def build_milestone_text(hours: int, *, is_nl: bool, ask_testimonial: bool, extr
     return text + "\n\n" + (PROFILE_LINE_NL if is_nl else PROFILE_LINE_EN)
 
 
-# Public shout-outs (EN only). First Words (15 min) gets none.
+# Public shout-outs (per server, in its own language). First Words (15 min) gets none.
 SHOUTOUT_HOURS = (1, 3, 10, 20, 50, 100)
 SHOUTOUTS_SEEDED_KV = "milestone_shoutouts_seeded_v1"
 
 
-def shoutout_text(mention: str, hours: int) -> str:
+def shoutout_text(mention: str, hours: int, *, is_nl: bool = False) -> str:
+    if is_nl:
+        amount = "1 uur" if hours == 1 else f"{hours} uur"
+        return f"{mention} heeft net {amount} gesproken in het café. Zeg even gefeliciteerd!"
     amount = "1 hour" if hours == 1 else f"{hours} hours"
     return f"{mention} just reached {amount} of speaking practice in the café. Say congrats!"
 
@@ -114,40 +117,66 @@ class ShoutoutOptView(discord.ui.View):
 
     @discord.ui.button(label="Don't post my milestones publicly", style=discord.ButtonStyle.secondary, custom_id="milestone_shoutout:off:v1")
     async def off(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        await _set_shoutouts(interaction, False)
+        await _set_shoutouts(interaction, False, is_nl=False)
 
     @discord.ui.button(label="Post my milestones again", style=discord.ButtonStyle.secondary, custom_id="milestone_shoutout:on:v1")
     async def on(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        await _set_shoutouts(interaction, True)
+        await _set_shoutouts(interaction, True, is_nl=False)
 
 
-async def _set_shoutouts(interaction: discord.Interaction, enabled: bool) -> None:
+class ShoutoutOptViewNL(discord.ui.View):
+    """Persistent buttons under milestone DMs (NL). The member is interaction.user."""
+
+    def __init__(self) -> None:
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="Mijn mijlpalen niet openbaar delen", style=discord.ButtonStyle.secondary, custom_id="milestone_shoutout:off:nl:v1")
+    async def off(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await _set_shoutouts(interaction, False, is_nl=True)
+
+    @discord.ui.button(label="Mijn mijlpalen weer delen", style=discord.ButtonStyle.secondary, custom_id="milestone_shoutout:on:nl:v1")
+    async def on(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await _set_shoutouts(interaction, True, is_nl=True)
+
+
+async def _set_shoutouts(interaction: discord.Interaction, enabled: bool, *, is_nl: bool) -> None:
     bot = interaction.client
-    guild_id = getattr(bot, "guild_id", None)
+    guild_id = getattr(bot, "dutch_guild_id" if is_nl else "guild_id", None)
     repo = getattr(bot, "repo", None)
     if not guild_id or repo is None:
-        await interaction.response.send_message("That didn't work right now. Try again in a moment.")
+        await interaction.response.send_message(
+            "Dat lukt nu even niet. Probeer het zo opnieuw." if is_nl
+            else "That didn't work right now. Try again in a moment."
+        )
         return
     await repo.milestone_shoutouts_set(guild_id, interaction.user.id, enabled, int(time.time()))
-    log.info("Milestones: shout-outs %s user=%s", "on" if enabled else "off", interaction.user.id)
-    await interaction.response.send_message(
-        "Done. Your milestones will be posted in the café again."
-        if enabled
-        else "Done. Your milestones won't be posted publicly. You still get your role and this DM."
-    )
+    log.info("Milestones: shout-outs %s user=%s guild=%s", "on" if enabled else "off", interaction.user.id, guild_id)
+    if is_nl:
+        text = (
+            "Klaar. Je mijlpalen worden weer gedeeld in het café."
+            if enabled
+            else "Klaar. Je mijlpalen worden niet meer openbaar gedeeld. Je rol en dit bericht krijg je nog wel."
+        )
+    else:
+        text = (
+            "Done. Your milestones will be posted in the café again."
+            if enabled
+            else "Done. Your milestones won't be posted publicly. You still get your role and this DM."
+        )
+    await interaction.response.send_message(text)
 
 
-def _role_rank(role_id: int) -> int:
-    for index, (_t, _n, rid) in enumerate(MILESTONE_ROLES):
+def _role_rank(role_id: int, roles: tuple[tuple[int, str, int], ...] = MILESTONE_ROLES) -> int:
+    for index, (_t, _n, rid) in enumerate(roles):
         if rid == role_id:
             return index
     return -1
 
 
-def target_role_id(seconds: int) -> int | None:
+def target_role_id(seconds: int, roles: tuple[tuple[int, str, int], ...] = MILESTONE_ROLES) -> int | None:
     """Role ID of the highest milestone reached that has a role configured."""
     target = None
-    for threshold, _name, role_id in MILESTONE_ROLES:
+    for threshold, _name, role_id in roles:
         if role_id and seconds >= threshold:
             target = role_id
     return target
@@ -160,20 +189,21 @@ class Milestones:
         bot: discord.Client,
         repo: Repo,
         dutch_guild_id: int | None,
-        role_guild_id: int | None = None,
+        servers: dict[int, Server] | None = None,
         hosts: Any = None,
     ) -> None:
         self.bot = bot
         self.repo = repo
         self.dutch_guild_id = dutch_guild_id
-        # Milestone roles and host invites run on this server only (EN for now).
-        self.role_guild_id = role_guild_id
+        # Roles, shout-outs and host invites run per server (EN and NL).
+        self.servers: dict[int, Server] = servers or {}
         self.hosts = hosts
         self._locks: dict[tuple[int, int], asyncio.Lock] = {}
-        self._announce_warned = False
-        missing = [name for _t, name, rid in MILESTONE_ROLES if not rid]
-        if missing:
-            log.warning("Milestones: no role ID set for %s; those roles are skipped", ", ".join(missing))
+        self._announce_warned: set[int] = set()
+        for server in self.servers.values():
+            missing = [name for _t, name, rid in server.milestone_roles if not rid]
+            if missing:
+                log.warning("Milestones [%s]: no role ID set for %s; those roles are skipped", server.label, ", ".join(missing))
 
     async def ensure_start(self, guild_id: int) -> int:
         """First run per server sets the count-from time. Returns it."""
@@ -198,26 +228,28 @@ class Milestones:
     async def _check(self, guild_id: int, user_id: int) -> None:
         start = await self.ensure_start(guild_id)
         seconds = await self.repo.user_voice_seconds_since(guild_id, user_id, start)
-        is_role_guild = guild_id == self.role_guild_id
+        server = self.servers.get(guild_id)
         member = await self._resolve_member(guild_id, user_id)
+        if member is None:
+            return
+        if server is None:
+            await self._maybe_send_dm(member, guild_id, seconds, server=None)
+            return
 
         # 1. Role: highest reached, every other milestone role removed.
-        if is_role_guild and member is not None:
-            await self.sync_role(member, seconds)
+        await self.sync_role(member, seconds)
 
         # 2. Private DM (1h, 3h, 10h).
-        if member is not None:
-            await self._maybe_send_dm(member, guild_id, seconds, with_opt_buttons=is_role_guild)
+        await self._maybe_send_dm(member, guild_id, seconds, server=server)
 
         # 3. Public shout-out for the highest tier, once ever.
-        if is_role_guild and member is not None:
-            await self._maybe_shoutout(member, seconds)
+        await self._maybe_shoutout(member, seconds, server)
 
         # 4. Conversation Host invite at 20h.
-        if is_role_guild and member is not None and self.hosts is not None:
+        if self.hosts is not None:
             await self.hosts.maybe_invite(member, seconds)
 
-    async def _maybe_send_dm(self, member: discord.Member, guild_id: int, seconds: int, *, with_opt_buttons: bool) -> None:
+    async def _maybe_send_dm(self, member: discord.Member, guild_id: int, seconds: int, *, server: Server | None) -> None:
         user_id = member.id
         reached = [h for h in MILESTONE_HOURS if seconds >= h * 3600]
         if not reached:
@@ -238,10 +270,13 @@ class Milestones:
             and not await self.repo.kv_get(guild_id, testimonial_key)
         )
 
-        # Server Tag line: only in the 3h DM, only for members who don't wear it (EN).
+        # Opt-out buttons only where shout-outs can happen (EN always, as before).
+        with_opt_buttons = server is not None and (server.shoutouts_enabled or not server.is_nl)
+
+        # Server Tag line: only in the 3h DM, only for members who don't wear it.
         tag_line = None
-        server_tag = getattr(self.bot, "server_tag", None)
-        if hours == 3 and with_opt_buttons and server_tag is not None:
+        server_tag = (getattr(self.bot, "server_tags", None) or {}).get(guild_id)
+        if hours == 3 and server_tag is not None:
             try:
                 tag_line = await server_tag.ask_line_for_milestone(member)
             except Exception:
@@ -249,7 +284,7 @@ class Milestones:
         text = build_milestone_text(hours, is_nl=is_nl, ask_testimonial=ask_testimonial, extra_line=tag_line)
         try:
             if with_opt_buttons:
-                await member.send(text, view=ShoutoutOptView())
+                await member.send(text, view=ShoutoutOptViewNL() if is_nl else ShoutoutOptView())
             else:
                 await member.send(text)
         except discord.Forbidden:
@@ -265,8 +300,9 @@ class Milestones:
             await self.repo.kv_set(guild_id, testimonial_key, str(now))
             await self._log_testimonial_ask(member, is_nl)
 
-    async def _maybe_shoutout(self, member: discord.Member, seconds: int) -> None:
-        if not MILESTONE_ANNOUNCE_CHANNEL_ID:
+    async def _maybe_shoutout(self, member: discord.Member, seconds: int, server: Server) -> None:
+        channel_id = server.shoutout_channel_id
+        if not server.shoutouts_enabled or not channel_id:
             return
         hours = highest_shoutout(seconds)
         if hours is None:
@@ -278,49 +314,60 @@ class Milestones:
         if not await self.repo.milestone_announcement_claim(guild_id, member.id, f"{hours}h", int(time.time())):
             return
 
-        channel = self.bot.get_channel(MILESTONE_ANNOUNCE_CHANNEL_ID)
+        channel = self.bot.get_channel(channel_id)
         try:
             if channel is None:
-                channel = await self.bot.fetch_channel(MILESTONE_ANNOUNCE_CHANNEL_ID)
+                channel = await self.bot.fetch_channel(channel_id)
             message = await channel.send(
-                shoutout_text(member.mention, hours),
+                shoutout_text(member.mention, hours, is_nl=server.is_nl),
                 allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=[member]),
             )
             try:
                 await message.add_reaction("👏")
             except Exception:
                 log.warning("Milestones: could not add 👏 to shout-out message=%s", message.id)
-            log.info("Milestones: shout-out posted user=%s hours=%s", member.id, hours)
+            log.info("Milestones [%s]: shout-out posted user=%s hours=%s", server.label, member.id, hours)
         except Exception as e:
-            if not self._announce_warned:
-                log.warning("Milestones: can't post shout-outs in %s (%s)", MILESTONE_ANNOUNCE_CHANNEL_ID, e)
-                self._announce_warned = True
+            if channel_id not in self._announce_warned:
+                log.warning("Milestones [%s]: can't post shout-outs in %s (%s)", server.label, channel_id, e)
+                self._announce_warned.add(channel_id)
 
     async def seed_shoutouts(self) -> int:
         """
-        Once, at the first start with shout-outs: mark every member's current
-        highest tier as done without posting, so the café isn't flooded with
-        "just reached" posts for hours earned before this update.
+        Once per server, at the first start with shout-outs: mark every member's
+        current highest tier as done without posting, so the café isn't flooded
+        with "just reached" posts for hours earned before this update.
         """
-        if not self.role_guild_id:
-            return 0
-        if await self.repo.kv_get(self.role_guild_id, SHOUTOUTS_SEEDED_KV):
-            return 0
-        start = await self.ensure_start(self.role_guild_id)
-        now = int(time.time())
-        seeded = 0
-        for user_id in await self.repo.users_with_voice_since(self.role_guild_id, start):
-            seconds = await self.repo.user_voice_seconds_since(self.role_guild_id, user_id, start)
-            hours = highest_shoutout(seconds)
-            if hours and await self.repo.milestone_announcement_claim(self.role_guild_id, user_id, f"{hours}h", now, posted=False):
-                seeded += 1
-        await self.repo.kv_set(self.role_guild_id, SHOUTOUTS_SEEDED_KV, str(now))
-        log.info("Milestones: seeded %s existing milestones (no posts)", seeded)
-        return seeded
+        total = 0
+        for server in self.servers.values():
+            if server.is_nl and not server.shoutouts_enabled:
+                continue  # NL seeds the first time shout-outs are turned on
+            gid = server.guild_id
+            if await self.repo.kv_get(gid, SHOUTOUTS_SEEDED_KV):
+                continue
+            start = await self.ensure_start(gid)
+            now = int(time.time())
+            seeded = 0
+            for user_id in await self.repo.users_with_voice_since(gid, start):
+                seconds = await self.repo.user_voice_seconds_since(gid, user_id, start)
+                hours = highest_shoutout(seconds)
+                if hours and await self.repo.milestone_announcement_claim(gid, user_id, f"{hours}h", now, posted=False):
+                    seeded += 1
+            await self.repo.kv_set(gid, SHOUTOUTS_SEEDED_KV, str(now))
+            log.info("Milestones [%s]: seeded %s existing milestones (no posts)", server.label, seeded)
+            total += seeded
+        return total
+
+    def _roles_for(self, guild_id: int) -> tuple[tuple[int, str, int], ...]:
+        server = self.servers.get(guild_id)
+        return server.milestone_roles if server else ()
 
     async def sync_role(self, member: discord.Member, seconds: int) -> bool:
         """Give the highest milestone role reached and remove every other one. True if anything changed."""
-        added, removed = await self._apply_role(member, target_role_id(seconds))
+        roles = self._roles_for(member.guild.id)
+        if not any(rid for _t, _n, rid in roles):
+            return False
+        added, removed = await self._apply_role(member, target_role_id(seconds, roles))
         return added or removed > 0
 
     async def _apply_role(self, member: discord.Member, target_id: int | None) -> tuple[bool, int]:
@@ -332,7 +379,7 @@ class Milestones:
             member = await member.guild.fetch_member(member.id)
         except Exception:
             pass
-        configured = {rid for _t, _n, rid in MILESTONE_ROLES if rid}
+        configured = {rid for _t, _n, rid in self._roles_for(member.guild.id) if rid}
         to_remove = [r for r in member.roles if r.id in configured and r.id != target_id]
         target = member.guild.get_role(target_id) if target_id else None
         added = False
@@ -355,10 +402,18 @@ class Milestones:
 
     async def cleanup_roles(self) -> tuple[int, int, int]:
         """Members holding 2+ milestone roles keep only their highest. Returns (checked, fixed, removed)."""
-        guild = self.bot.get_guild(self.role_guild_id) if self.role_guild_id else None
-        if guild is None:
+        checked = fixed = removed = 0
+        for server in self.servers.values():
+            c, f, r = await self._cleanup_roles(server)
+            checked, fixed, removed = checked + c, fixed + f, removed + r
+        return checked, fixed, removed
+
+    async def _cleanup_roles(self, server: Server) -> tuple[int, int, int]:
+        guild = self.bot.get_guild(server.guild_id)
+        roles = server.milestone_roles
+        configured = {rid for _t, _n, rid in roles if rid}
+        if guild is None or not configured:
             return 0, 0, 0
-        configured = {rid for _t, _n, rid in MILESTONE_ROLES if rid}
         checked = fixed = removed = 0
         for member in list(guild.members):
             if member.bot:
@@ -367,31 +422,32 @@ class Milestones:
             held = [r for r in member.roles if r.id in configured]
             if len(held) < 2:
                 continue
-            keep = max(held, key=lambda r: _role_rank(r.id))
+            keep = max(held, key=lambda r: _role_rank(r.id, roles))
             _added, count = await self._apply_role(member, keep.id)
             if count:
                 fixed += 1
                 removed += count
-        log.info("Milestones: role cleanup checked=%s fixed=%s removed=%s", checked, fixed, removed)
+        log.info("Milestones [%s]: role cleanup checked=%s fixed=%s removed=%s", server.label, checked, fixed, removed)
         return checked, fixed, removed
 
     async def backfill_roles(self) -> tuple[int, int]:
         """Give roles to everyone who already passed a threshold. Returns (checked, changed). No DMs."""
-        if not self.role_guild_id:
-            return 0, 0
-        guild = self.bot.get_guild(self.role_guild_id)
-        if guild is None:
-            return 0, 0
-        start = await self.ensure_start(self.role_guild_id)
         checked = changed = 0
-        for user_id in await self.repo.users_with_voice_since(self.role_guild_id, start):
-            member = guild.get_member(user_id)
-            if member is None or member.bot:
+        for server in self.servers.values():
+            gid = server.guild_id
+            guild = self.bot.get_guild(gid)
+            if guild is None or not any(rid for _t, _n, rid in server.milestone_roles):
                 continue
-            checked += 1
-            seconds = await self.repo.user_voice_seconds_since(self.role_guild_id, user_id, start)
-            if await self.sync_role(member, seconds):
-                changed += 1
+            start = await self.ensure_start(gid)
+            for user_id in await self.repo.users_with_voice_since(gid, start):
+                member = guild.get_member(user_id)
+                if member is None or member.bot:
+                    continue
+                checked += 1
+                seconds = await self.repo.user_voice_seconds_since(gid, user_id, start)
+                if await self.sync_role(member, seconds):
+                    changed += 1
+            log.info("Milestones [%s]: role backfill done", server.label)
         log.info("Milestones: role backfill checked=%s changed=%s", checked, changed)
         return checked, changed
 

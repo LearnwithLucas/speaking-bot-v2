@@ -118,3 +118,123 @@ CAFE_HOUR_TIME: str = os.getenv("CAFE_HOUR_TIME", "").strip()          # "19:00"
 CAFE_HOUR_DURATION_MIN: int = _role_id("CAFE_HOUR_DURATION_MIN", 60)
 CAFE_HOUR_VOICE_CHANNEL_ID: int = _role_id("CAFE_HOUR_VOICE_CHANNEL_ID")
 CAFE_HOUR_ANNOUNCE_CHANNEL_ID: int = _role_id("CAFE_HOUR_ANNOUNCE_CHANNEL_ID")
+
+
+# -------------------------
+# Per-server settings. The English server keeps its old env var names; the
+# Dutch server uses the same names with an NL_ prefix. Every NL feature is off
+# until its NL_..._ENABLED flag is true (README: features default to OFF).
+# -------------------------
+EN_GUILD_ID = 1181652389732831323
+NL_GUILD_ID_DEFAULT = 1336419808811679754
+
+
+@dataclass(frozen=True)
+class Server:
+    key: str                      # "en" or "nl"
+    is_nl: bool
+    guild_id: int
+    looking_channel_id: int       # #looking-for-a-partner / #op-zoek-naar-een-partner
+    speaking_ping_role_id: int    # 0 = no role to ping
+    # Milestones
+    milestone_roles: tuple[tuple[int, str, int], ...]
+    shoutouts_enabled: bool
+    shoutout_channel_id: int
+    # Conversation Hosts
+    hosts_enabled: bool
+    host_role_id: int
+    # Café Hour
+    cafe_hour_enabled: bool
+    cafe_hour_time: str
+    cafe_hour_duration_min: int
+    cafe_hour_voice_channel_id: int
+    cafe_hour_announce_channel_id: int
+    # AFK mover
+    afk_enabled: bool
+    afk_channel_id: int
+    afk_deaf_minutes: int
+    afk_alone_minutes: int
+    afk_muted_minutes: int
+    # Weekly tip
+    weekly_tip_enabled: bool
+    weekly_tip_channel_id: int
+    # Server Tag
+    server_tag_enabled: bool
+    server_name: str              # as shown in Discord's Server Tag menu
+
+    @property
+    def label(self) -> str:
+        return "NL" if self.is_nl else "EN"
+
+
+def _flag(name: str, default: bool = False) -> bool:
+    return _parse_bool(os.getenv(name), default=default)
+
+
+def _milestone_roles(prefix: str, names: tuple[str, ...]) -> tuple[tuple[int, str, int], ...]:
+    keys = ("15M", "1H", "3H", "10H", "20H", "50H", "100H")
+    seconds = (15 * 60, 3600, 3 * 3600, 10 * 3600, 20 * 3600, 50 * 3600, 100 * 3600)
+    return tuple(
+        (secs, name, _role_id(f"{prefix}MILESTONE_ROLE_{key}"))
+        for secs, name, key in zip(seconds, names, keys)
+    )
+
+
+def en_server(guild_id: int | None = None, announcements_channel_id: int = 0) -> Server:
+    return Server(
+        key="en",
+        is_nl=False,
+        guild_id=guild_id or EN_GUILD_ID,
+        looking_channel_id=1435902125652578434,
+        speaking_ping_role_id=1529421061727322172,
+        milestone_roles=MILESTONE_ROLES,
+        shoutouts_enabled=bool(MILESTONE_ANNOUNCE_CHANNEL_ID),
+        shoutout_channel_id=MILESTONE_ANNOUNCE_CHANNEL_ID,
+        hosts_enabled=True,
+        host_role_id=CONVERSATION_HOST_ROLE_ID,
+        cafe_hour_enabled=CAFE_HOUR_ENABLED,
+        cafe_hour_time=CAFE_HOUR_TIME,
+        cafe_hour_duration_min=CAFE_HOUR_DURATION_MIN,
+        cafe_hour_voice_channel_id=CAFE_HOUR_VOICE_CHANNEL_ID,
+        cafe_hour_announce_channel_id=CAFE_HOUR_ANNOUNCE_CHANNEL_ID,
+        afk_enabled=_flag("AFK_MOVE_ENABLED"),
+        afk_channel_id=_role_id("AFK_MOVE_CHANNEL_ID", 1456557885285994506),
+        afk_deaf_minutes=_role_id("AFK_DEAF_MINUTES", 10),
+        afk_alone_minutes=_role_id("AFK_ALONE_MINUTES", 30),
+        afk_muted_minutes=_role_id("AFK_MUTED_MINUTES", 60),
+        weekly_tip_enabled=True,
+        weekly_tip_channel_id=announcements_channel_id,
+        server_tag_enabled=True,
+        server_name="Online English Café",
+    )
+
+
+def nl_server(guild_id: int | None) -> Server:
+    return Server(
+        key="nl",
+        is_nl=True,
+        guild_id=guild_id or NL_GUILD_ID_DEFAULT,
+        looking_channel_id=1484566832982654996,                               # #op-zoek-naar-een-partner
+        speaking_ping_role_id=_role_id("NL_SPEAKING_PING_ROLE_ID"),
+        milestone_roles=_milestone_roles(
+            "NL_", ("Eerste woorden", "1 uur", "3 uur", "10 uur", "20 uur", "50 uur", "Spreker")
+        ),
+        shoutouts_enabled=_flag("NL_SHOUTOUTS_ENABLED"),
+        shoutout_channel_id=_role_id("NL_MILESTONE_ANNOUNCE_CHANNEL_ID", 1490320826027741185),  # #jouw-successen
+        hosts_enabled=_flag("NL_HOSTS_ENABLED"),
+        host_role_id=_role_id("NL_CONVERSATION_HOST_ROLE_ID"),
+        cafe_hour_enabled=_flag("NL_CAFE_HOUR_ENABLED"),
+        cafe_hour_time=os.getenv("NL_CAFE_HOUR_TIME", "").strip(),
+        cafe_hour_duration_min=_role_id("NL_CAFE_HOUR_DURATION_MIN", 60),
+        cafe_hour_voice_channel_id=_role_id("NL_CAFE_HOUR_VOICE_CHANNEL_ID", 1451697963947659468),  # Open Gesprek
+        cafe_hour_announce_channel_id=_role_id("NL_CAFE_HOUR_ANNOUNCE_CHANNEL_ID", 1484566832982654996),
+        afk_enabled=_flag("NL_AFK_MOVE_ENABLED"),
+        afk_channel_id=_role_id("NL_AFK_MOVE_CHANNEL_ID"),
+        afk_deaf_minutes=_role_id("NL_AFK_DEAF_MINUTES", 10),
+        afk_alone_minutes=_role_id("NL_AFK_ALONE_MINUTES", 30),
+        afk_muted_minutes=_role_id("NL_AFK_MUTED_MINUTES", 60),
+        weekly_tip_enabled=_flag("NL_WEEKLY_TIP_ENABLED"),
+        weekly_tip_channel_id=_role_id("NL_WEEKLY_TIP_CHANNEL_ID", 1542862608695300116),  # #aankondigingen
+        server_tag_enabled=_flag("NL_SERVER_TAG_ENABLED"),
+        server_name=os.getenv("NL_SERVER_TAG_NAME", "Het Nederlands Café").strip(),
+    )

@@ -278,6 +278,7 @@ class VoiceTracker:
         self.guild_id = guild_id
         self.speak_now_category_id = speak_now_category_id
         self.afk_channel_id = afk_channel_id
+        self.extra_afk_channel_ids: set[int] = set()  # filled by app from the per-server AFK mover config
         self.dutch_guild_id = dutch_guild_id
         self._bot = bot
 
@@ -298,13 +299,14 @@ class VoiceTracker:
         if channel is None:
             return False
 
-        # Prefer explicit AFK_CHANNEL_ID (works even if guild AFK isn't configured correctly)
-        if self.afk_channel_id is not None:
-            return bool(getattr(channel, "id", None) == self.afk_channel_id)
+        channel_id = getattr(channel, "id", None)
+        # Explicit AFK channels (EN AFK_CHANNEL_ID plus each server's AFK mover channel)
+        if channel_id is not None and (channel_id == self.afk_channel_id or channel_id in self.extra_afk_channel_ids):
+            return True
 
-        # Fallback to Discord server AFK channel setting
+        # Discord's own server AFK channel setting
         afk = getattr(guild, "afk_channel", None)
-        return bool(afk and afk.id == getattr(channel, "id", None))
+        return bool(afk and afk.id == channel_id)
 
     def _is_target_voice_channel(self, guild: discord.Guild, channel) -> bool:
         if channel is None:

@@ -71,8 +71,11 @@ class WelcomeTableView(discord.ui.View):
         log.info("Welcome Table for 2 opened user=%s nl=%s", interaction.user.id, self.is_nl)
 
 
-def cafe_hour_line(start_epoch: int, *, today: bool) -> str:
+def cafe_hour_line(start_epoch: int, *, today: bool, is_nl: bool = False) -> str:
     # <t:...:t> shows the time in each member's own time zone.
+    if is_nl:
+        when = "vandaag" if today else "morgen"
+        return f"\n\nOf kom {when} om <t:{start_epoch}:t> naar het Café-uur. Dan zijn er andere leerlingen in voice. Aanmelden hoeft niet."
     when = "today" if today else "tomorrow"
     return f"\n\nOr join Café Hour {when} at <t:{start_epoch}:t>. Other learners meet in voice then, no sign-up."
 
@@ -84,21 +87,23 @@ async def send_welcome_dm(
     nl_guild_id: int,
     cafe_hour: Any = None,
 ) -> None:
+    """cafe_hour: the CafeHour job of the member's own server (or None)."""
     if member.bot:
         return
 
     if member.guild.id == en_guild_id:
         is_nl = False
         text = EN_WELCOME_DM.format(looking=EN_LOOKING_CHANNEL_ID)
-        start = cafe_hour.next_start() if cafe_hour is not None else None
-        if start is not None and not await cafe_hour.is_skipped(int(start.timestamp())):
-            local_today = discord.utils.utcnow().astimezone(start.tzinfo).date()
-            text += cafe_hour_line(int(start.timestamp()), today=start.date() == local_today)
     elif member.guild.id == nl_guild_id:
         is_nl = True
         text = NL_WELCOME_DM.format(looking=NL_LOOKING_CHANNEL_ID)
     else:
         return
+
+    start = cafe_hour.next_start() if cafe_hour is not None else None
+    if start is not None and not await cafe_hour.is_skipped(int(start.timestamp())):
+        local_today = discord.utils.utcnow().astimezone(start.tzinfo).date()
+        text += cafe_hour_line(int(start.timestamp()), today=start.date() == local_today, is_nl=is_nl)
 
     try:
         await member.send(text, view=WelcomeTableView(is_nl=is_nl))

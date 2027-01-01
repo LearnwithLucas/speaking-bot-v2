@@ -27,12 +27,13 @@ from commands.jokes import setup as setup_jokes
 from jobs.word_of_the_day import WordOfTheDayJob
 from jobs.daily_questions import DailyQuestionJob
 from commands.testimonials import setup as setup_testimonials, StartTestimonialView, StartTestimonialViewNL
-from jobs.milestones import Milestones, ShoutoutOptView
-from jobs.hosts import HostInvites, HostInviteView, HostReviewButton
+from jobs.milestones import Milestones, ShoutoutOptView, ShoutoutOptViewNL
+from jobs.hosts import HostInvites, HostInviteView, HostInviteViewNL, HostReviewButton
 from jobs.winback import WinbackJob
 from jobs.cafe_hour import CafeHour
 from jobs.server_tag import ServerTag
-from jobs.update_dm import UpdateDM, UpdateOptOutView
+from jobs.update_dm import UpdateDM, UpdateOptOutView, UpdateOptOutViewNL
+from config import Server, en_server, nl_server
 from jobs.afk_mover import AfkMover
 from jobs.weekly_tip import WeeklyTip
 from voice.table_tools import TableTools
@@ -77,6 +78,18 @@ class SpeakingBot(commands.Bot):
 
         self.debug_commands = debug_commands
         self.dutch_guild_id = dutch_guild_id
+
+        # Per-server settings (EN, and NL when the bot knows the Dutch server).
+        self.servers: dict[int, Server] = {guild_id: en_server(guild_id, announcements_channel_id)}
+        if dutch_guild_id:
+            self.servers[dutch_guild_id] = nl_server(dutch_guild_id)
+        self.tracker.extra_afk_channel_ids = {s.afk_channel_id for s in self.servers.values() if s.afk_channel_id}
+        # Per-server jobs, keyed by guild ID. self.cafe_hour etc. stay as the EN job.
+        self.cafe_hours: dict[int, CafeHour] = {}
+        self.update_dms: dict[int, UpdateDM] = {}
+        self.weekly_tips: dict[int, WeeklyTip] = {}
+        self.server_tags: dict[int, ServerTag] = {}
+        self.afk_movers: dict[int, AfkMover] = {}
         self._jobs_started = False
         self._partner_finder: PartnerFinder | None = None
         self._ask_jerry_publisher = None
@@ -241,8 +254,11 @@ class SpeakingBot(commands.Bot):
         self.add_view(WelcomeTableView(is_nl=False))
         self.add_view(WelcomeTableView(is_nl=True))
         self.add_view(HostInviteView())
+        self.add_view(HostInviteViewNL())
         self.add_view(ShoutoutOptView())
+        self.add_view(ShoutoutOptViewNL())
         self.add_view(UpdateOptOutView())
+        self.add_view(UpdateOptOutViewNL())
         self.add_dynamic_items(HostReviewButton)
 
         # Sync commands to English guild
@@ -387,13 +403,13 @@ class SpeakingBot(commands.Bot):
         # Voice milestones (1h, 3h, 10h). The 3h DM also asks for a testimonial,
         # which replaces the old twice-a-day testimonial outreach scan.
         if self.tracker.milestones is None:
-            # Conversation Host invites at 20h (EN only for now).
-            self.host_invites = HostInvites(bot=self, repo=self.repo, guild_id=self.guild_id)
+            # Conversation Host invites at 20h (EN; NL once NL_HOSTS_ENABLED=true).
+            self.host_invites = HostInvites(bot=self, repo=self.repo, servers=self.servers)
             milestones = Milestones(
                 bot=self,
                 repo=self.repo,
                 dutch_guild_id=self.dutch_guild_id,
-                role_guild_id=self.guild_id,
+                servers=self.servers,
                 hosts=self.host_invites,
             )
             for gid in (self.guild_id, self.dutch_guild_id):
@@ -406,32 +422,25 @@ class SpeakingBot(commands.Bot):
             self.tracker.milestones = milestones
             log.info("Milestones started.")
 
-        # One-off update DM (admin command) and the Monday tip (EN only).
-        if getattr(self, "update_dm", None) is None:
-            self.update_dm = UpdateDM(bot=self, repo=self.repo, guild_id=self.guild_id)
-        if getattr(self, "weekly_tip", None) is None:
-            self.weekly_tip = WeeklyTip(
-                bot=self,
-                repo=self.repo,
-                guild_id=self.guild_id,
-                channel_id=self.announcements_channel_id,
-            )
-
-        # Server Tag (CAFE) detection and thanks (EN only).
-        if getattr(self, "server_tag", None) is None:
-            self.server_tag = ServerTag(bot=self, repo=self.repo, guild_id=self.guild_id)
-
-        # Daily Café Hour (EN only). Does nothing unless CAFE_HOUR_ENABLED=true.
-        if getattr(self, "cafe_hour", None) is None:
-            self.cafe_hour = CafeHour(bot=self, repo=self.repo, guild_id=self.guild_id)
-
-        # Move idle members to the AFK channel (EN only). Off unless AFK_MOVE_ENABLED=true.
-        if getattr(self, "afk_mover", None) is None:
-            self.afk_mover = AfkMover(
-                bot=self,
-                guild_id=self.guild_id,
-                is_table=self.tracker._is_target_voice_channel,
-            )
+        # Per-server jobs. Each one logs whether it is on or off for its server.
+        # NL jobs stay off until their NL_..._ENABLED flag is true.
+        for gid, server in self.servers.items():
+            if gid not in self.update_dms:
+                self.update_dms[gid] = UpdateDM(bot=self, repo=self.repo, server=server)
+            if gid not in self.weekly_tips:
+                self.weekly_tips[gid] = WeeklyTip(bot=self, repo=self.repo, server=server)
+            if gid not in self.server_tags:
+                self.server_tags[gid] = ServerTag(bot=self, repo=self.repo, server=server)
+            if gid not in self.cafe_hours:
+                self.cafe_hours[gid] = CafeHour(bot=self, repo=self.repo, server=server)
+            if gid not in self.afk_movers:
+                self.afk_movers[gid] = AfkMover(bot=self, server=server, is_table=self.tracker._is_target_voice_channel)
+        # EN aliases, used by admin commands and older code.
+        self.update_dm = self.update_dms[self.guild_id]
+        self.weekly_tip = self.weekly_tips[self.guild_id]
+        self.server_tag = self.server_tags[self.guild_id]
+        self.cafe_hour = self.cafe_hours[self.guild_id]
+        self.afk_mover = self.afk_movers[self.guild_id]
 
         # Win-back: one DM after 14 days without voice time (daily, 17:07 Amsterdam).
         if self._winback is None:
@@ -479,13 +488,12 @@ class SpeakingBot(commands.Bot):
             log.exception("Moving Dutch voice history failed")
 
     async def on_member_update(self, before: discord.Member, after: discord.Member) -> None:
-        server_tag = getattr(self, "server_tag", None)
-        if server_tag is not None and after.guild.id == self.guild_id:
+        server_tag = self.server_tags.get(after.guild.id)
+        if server_tag is not None:
             await server_tag.on_user_changed(before, after)
 
     async def on_user_update(self, before: discord.User, after: discord.User) -> None:
-        server_tag = getattr(self, "server_tag", None)
-        if server_tag is not None:
+        for server_tag in list(self.server_tags.values()):
             await server_tag.on_user_changed(before, after)
 
     async def on_member_join(self, member: discord.Member) -> None:
@@ -504,7 +512,7 @@ class SpeakingBot(commands.Bot):
             guild_id=member.guild.id,
             en_guild_id=self.guild_id,
             nl_guild_id=self.dutch_guild_id or 0,
-            cafe_hour=getattr(self, "cafe_hour", None),
+            cafe_hour=self.cafe_hours.get(member.guild.id),
         )
 
         # Auto-assign "English Learner" role - English server only

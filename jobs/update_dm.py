@@ -2,7 +2,8 @@ from __future__ import annotations
 
 # jobs/update_dm.py
 #
-# One-off "what's new" DM to recent speakers (EN server only).
+# One-off "what's new" DM to recent speakers. One instance per server; the NL
+# one is in Dutch and only names features that are on in the NL server.
 # Recipients: members still in the server with voice time in the last 60 days,
 # not bots, not joined in the last 7 days, not opted out of update DMs, and
 # not already sent this campaign. Sent slowly in the background.
@@ -33,6 +34,36 @@ See you in voice!\
 """
 
 
+CAMPAIGN_NL = "update_nl_2027_01"
+
+
+def nl_update_text(server: Any) -> str:
+    """Dutch update DM. Lists only what is on in the NL server."""
+    lines = ["Hoi {name}, er is nieuws in het café:"]
+    if server.cafe_hour_enabled and server.cafe_hour_time:
+        lines.append(f"- Café-uur: elke dag om {server.cafe_hour_time} (Amsterdamse tijd) in Open Gesprek. Dan zijn er ook andere leerlingen.")
+    lines.append("- /profile: zie je spreektijd, met wie je gepraat hebt en je prestaties.")
+    if any(rid for _t, _n, rid in server.milestone_roles):
+        lines.append("- Spreekrollen: je krijgt een nieuwe rol bij 1, 3, 10, 20, 50 en 100 uur.")
+    if server.server_tag_enabled:
+        lines.append("- De CAFE-tag: laat naast je naam zien dat je bij het café hoort.")
+    lines.append("Tot in voice!")
+    return "\n".join(lines)
+
+
+async def _optout(interaction: discord.Interaction, button: discord.ui.Button, view: discord.ui.View, *, is_nl: bool) -> None:
+    bot = interaction.client
+    guild_id = getattr(bot, "dutch_guild_id" if is_nl else "guild_id", None)
+    await bot.repo.dm_optout_set(guild_id, interaction.user.id, "updates", int(time.time()))
+    log.info("UpdateDM: opt-out user=%s guild=%s", interaction.user.id, guild_id)
+    button.disabled = True
+    await interaction.response.edit_message(view=view)
+    await interaction.followup.send(
+        "Klaar. Je krijgt geen updateberichten meer van het café." if is_nl
+        else "Done. You won't get update messages from the café anymore."
+    )
+
+
 class UpdateOptOutView(discord.ui.View):
     """Persistent button under update DMs. The member is interaction.user."""
 
@@ -41,19 +72,29 @@ class UpdateOptOutView(discord.ui.View):
 
     @discord.ui.button(label="Don't send me update messages", style=discord.ButtonStyle.secondary, custom_id="update_dm:optout:v1")
     async def optout(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        bot = interaction.client
-        await bot.repo.dm_optout_set(bot.guild_id, interaction.user.id, "updates", int(time.time()))
-        log.info("UpdateDM: opt-out user=%s", interaction.user.id)
-        button.disabled = True
-        await interaction.response.edit_message(view=self)
-        await interaction.followup.send("Done. You won't get update messages from the café anymore.")
+        await _optout(interaction, button, self, is_nl=False)
+
+
+class UpdateOptOutViewNL(discord.ui.View):
+    """Persistent button under Dutch update DMs."""
+
+    def __init__(self) -> None:
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="Stuur mij geen updateberichten", style=discord.ButtonStyle.secondary, custom_id="update_dm:optout:nl:v1")
+    async def optout(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await _optout(interaction, button, self, is_nl=True)
 
 
 class UpdateDM:
-    def __init__(self, *, bot: discord.Client, repo: Any, guild_id: int) -> None:
+    def __init__(self, *, bot: discord.Client, repo: Any, server: Any) -> None:
         self.bot = bot
         self.repo = repo
-        self.guild_id = guild_id
+        self.server = server
+        self.is_nl = server.is_nl
+        self.guild_id = server.guild_id
+        self.campaign = CAMPAIGN_NL if server.is_nl else CAMPAIGN
+        self.template = nl_update_text(server) if server.is_nl else UPDATE_TEXT
         self._task: asyncio.Task | None = None
 
     @property
@@ -66,7 +107,7 @@ class UpdateDM:
             return []
         now = time.time()
         since = int(now - LOOKBACK_DAYS * 86400)
-        ids = await self.repo.broadcast_recipients(self.guild_id, CAMPAIGN, since)
+        ids = await self.repo.broadcast_recipients(self.guild_id, self.campaign, since)
         result = []
         for uid in ids:
             member = guild.get_member(uid)
@@ -78,7 +119,7 @@ class UpdateDM:
         return result
 
     def text_for(self, member: discord.abc.User) -> str:
-        return UPDATE_TEXT.format(name=member.display_name)
+        return self.template.format(name=member.display_name)
 
     def start(self, members: list[discord.Member], report: Callable[[str], Awaitable[None]]) -> bool:
         if self.running:
@@ -96,12 +137,12 @@ class UpdateDM:
                 skipped += 1
                 continue
             try:
-                await member.send(self.text_for(member), view=UpdateOptOutView())
-                await self.repo.broadcast_mark(self.guild_id, member.id, CAMPAIGN, "sent", int(time.time()))
+                await member.send(self.text_for(member), view=UpdateOptOutViewNL() if self.is_nl else UpdateOptOutView())
+                await self.repo.broadcast_mark(self.guild_id, member.id, self.campaign, "sent", int(time.time()))
                 sent += 1
                 rate_limited_in_a_row = 0
             except discord.Forbidden:
-                await self.repo.broadcast_mark(self.guild_id, member.id, CAMPAIGN, "closed", int(time.time()))
+                await self.repo.broadcast_mark(self.guild_id, member.id, self.campaign, "closed", int(time.time()))
                 closed += 1
                 log.debug("UpdateDM: DMs closed user=%s", member.id)
             except discord.HTTPException as e:
@@ -119,7 +160,7 @@ class UpdateDM:
 
         optouts = await self.repo.dm_optout_count(self.guild_id, "updates")
         summary = (
-            f"Update DM ({CAMPAIGN}){' **stopped early** (rate limits)' if stopped else ''}: "
+            f"Update DM [{self.server.label}] ({self.campaign}){' **stopped early** (rate limits)' if stopped else ''}: "
             f"sent **{sent}**, closed DMs **{closed}**, skipped **{skipped}**, "
             f"opted out (all time) **{optouts}**, total in this run **{len(members)}**."
         )
