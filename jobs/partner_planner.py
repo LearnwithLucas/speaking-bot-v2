@@ -196,7 +196,7 @@ class PartnerPlanTimeView(discord.ui.View):
                 f"**{discord.utils.escape_markdown(_display_name(interaction.user))}** is looking for a speaking partner **{label}**.\n\n"
                 "Click **I might join** if you want to join. It only helps people find each other, so you are not promising anything."
                 if not self.is_nl
-                else f"{interaction.user.mention} zoekt een spreekpartner **{label}**.\n\n"
+                else f"**{discord.utils.escape_markdown(_display_name(interaction.user))}** zoekt een spreekpartner **{label}**.\n\n"
                 "Klik op **Misschien doe ik mee** als je wilt meedoen. Het helpt mensen elkaar te vinden. Je belooft er niets mee."
             ),
             color=discord.Color.blurple(),

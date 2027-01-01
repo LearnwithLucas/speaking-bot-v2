@@ -3,7 +3,7 @@ from __future__ import annotations
 # jobs/afk_mover.py
 #
 # Moves idle members out of the Speak Now voice tables into the AFK channel
-# (EN server only). Checked once a minute. A member is moved when one of these
+# (one instance per server: EN, and NL once NL_AFK_MOVE_ENABLED=true). Checked once a minute. A member is moved when one of these
 # has lasted without a break:
 #   - deafened (they cannot hear anyone):      AFK_DEAF_MINUTES   (default 10)
 #   - alone in the table:                      AFK_ALONE_MINUTES  (default 30)
@@ -11,7 +11,7 @@ from __future__ import annotations
 #
 # Quiet by design: no DM and no message in the channel. The reason goes to the
 # audit log only. Admins (Manage Server) are never moved.
-# Off unless AFK_MOVE_ENABLED=true (README: features default to OFF).
+# Off unless AFK_MOVE_ENABLED=true / NL_AFK_MOVE_ENABLED=true (README: features default to OFF).
 
 import logging
 import os
@@ -23,23 +23,7 @@ from discord.ext import tasks
 
 log = logging.getLogger("jobs.afk_mover")
 
-DEFAULT_AFK_CHANNEL_ID = 1456557885285994506
-
-
-def _env_int(name: str, default: int) -> int:
-    raw = os.getenv(name, "").strip()
-    try:
-        return int(raw) if raw else default
-    except ValueError:
-        return default
-
-
-AFK_MOVE_ENABLED: bool = os.getenv("AFK_MOVE_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
-AFK_MOVE_CHANNEL_ID: int = _env_int("AFK_MOVE_CHANNEL_ID", DEFAULT_AFK_CHANNEL_ID)
-AFK_DEAF_MINUTES: int = _env_int("AFK_DEAF_MINUTES", 10)
-AFK_ALONE_MINUTES: int = _env_int("AFK_ALONE_MINUTES", 30)
-AFK_MUTED_MINUTES: int = _env_int("AFK_MUTED_MINUTES", 60)
-
+from config import Server
 
 def idle_conditions(member: discord.Member, channel: discord.VoiceChannel) -> set[str]:
     """Which idle conditions are true for this member right now."""
@@ -57,11 +41,11 @@ def idle_conditions(member: discord.Member, channel: discord.VoiceChannel) -> se
     return found
 
 
-def limits_seconds() -> dict[str, int]:
+def limits_seconds(server: Server) -> dict[str, int]:
     return {
-        "deaf": AFK_DEAF_MINUTES * 60,
-        "alone": AFK_ALONE_MINUTES * 60,
-        "muted": AFK_MUTED_MINUTES * 60,
+        "deaf": server.afk_deaf_minutes * 60,
+        "alone": server.afk_alone_minutes * 60,
+        "muted": server.afk_muted_minutes * 60,
     }
 
 
@@ -69,7 +53,7 @@ REASON_TEXT = {
     "deaf": "deafened",
     "alone": "alone in the channel",
     "muted": "muted",
-}
+}  # audit log only, admins read it
 
 
 class AfkMover:
@@ -77,22 +61,27 @@ class AfkMover:
         self,
         *,
         bot: discord.Client,
-        guild_id: int,
+        server: Server,
         is_table: Callable[[discord.Guild, object], bool],
     ) -> None:
         self.bot = bot
-        self.guild_id = guild_id
+        self.server = server
+        self.guild_id = server.guild_id
         self.is_table = is_table
         # (user_id, condition) -> (channel_id, since_epoch)
         self._since: dict[tuple[int, str], tuple[int, float]] = {}
-        if AFK_MOVE_ENABLED:
+        prefix = "NL_" if server.is_nl else ""
+        if server.afk_enabled and server.afk_channel_id:
             self._tick.start()
             log.info(
-                "AfkMover started: deaf=%sm alone=%sm muted=%sm -> channel %s",
-                AFK_DEAF_MINUTES, AFK_ALONE_MINUTES, AFK_MUTED_MINUTES, AFK_MOVE_CHANNEL_ID,
+                "AfkMover [%s]: on: deaf=%sm alone=%sm muted=%sm -> channel %s",
+                server.label, server.afk_deaf_minutes, server.afk_alone_minutes,
+                server.afk_muted_minutes, server.afk_channel_id,
             )
+        elif server.afk_enabled:
+            log.warning("AfkMover [%s]: off, %sAFK_MOVE_CHANNEL_ID is not set", server.label, prefix)
         else:
-            log.info("AfkMover off (set AFK_MOVE_ENABLED=true to turn it on).")
+            log.info("AfkMover [%s]: off (set %sAFK_MOVE_ENABLED=true to turn it on).", server.label, prefix)
 
     @tasks.loop(minutes=1)
     async def _tick(self) -> None:
@@ -105,12 +94,12 @@ class AfkMover:
         guild = self.bot.get_guild(self.guild_id)
         if guild is None:
             return []
-        afk_channel = guild.get_channel(AFK_MOVE_CHANNEL_ID)
+        afk_channel = guild.get_channel(self.server.afk_channel_id)
         if not isinstance(afk_channel, discord.VoiceChannel):
-            log.warning("AfkMover: AFK channel %s not found", AFK_MOVE_CHANNEL_ID)
+            log.warning("AfkMover [%s]: AFK channel %s not found", self.server.label, self.server.afk_channel_id)
             return []
 
-        limits = limits_seconds()
+        limits = limits_seconds(self.server)
         seen: set[tuple[int, str]] = set()
         moved: list[tuple[int, str]] = []
 

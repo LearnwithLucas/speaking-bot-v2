@@ -2,7 +2,8 @@ from __future__ import annotations
 
 # jobs/server_tag.py
 #
-# Server Tag adoption (EN server only). Members can wear our "CAFE" tag next to
+# Server Tag adoption, one instance per server (EN, and NL in Dutch once
+# NL_SERVER_TAG_ENABLED=true). Members can wear our "CAFE" tag next to
 # their name in every server; clicking it opens our server profile.
 #
 # - Detects who wears it: on member/user updates, plus a daily pass over the
@@ -36,6 +37,12 @@ TAG_ASK_LINE = (
 )
 THANKS_DM = "Thanks for wearing the CAFE tag! It helps other learners find us."
 
+TAG_ASK_LINE_NL = (
+    "Wil je laten zien dat je bij het café hoort? Draag onze CAFE-tag: open je profiel, "
+    "kies Server Tag en dan {server_name}."
+)
+THANKS_DM_NL = "Bedankt dat je de CAFE-tag draagt! Zo vinden andere leerlingen ons makkelijker."
+
 SUPPORTED = hasattr(discord.Member, "primary_guild") or hasattr(discord.User, "primary_guild")
 
 
@@ -47,13 +54,23 @@ def wears_tag(user: discord.abc.User, guild_id: int) -> bool:
 
 
 class ServerTag:
-    def __init__(self, *, bot: discord.Client, repo: Any, guild_id: int) -> None:
+    def __init__(self, *, bot: discord.Client, repo: Any, server: Any) -> None:
         self.bot = bot
         self.repo = repo
-        self.guild_id = guild_id
-        self.enabled = SUPPORTED
-        if not self.enabled:
+        self.server = server
+        self.guild_id = server.guild_id
+        if server.is_nl:
+            self.ask_line = TAG_ASK_LINE_NL.format(server_name=server.server_name)
+            self.thanks_dm = THANKS_DM_NL
+        else:
+            self.ask_line = TAG_ASK_LINE
+            self.thanks_dm = THANKS_DM
+        self.enabled = SUPPORTED and server.server_tag_enabled
+        if not SUPPORTED:
             log.warning("ServerTag: this discord.py has no primary_guild; Server Tag feature is off")
+            return
+        if not self.enabled:
+            log.info("ServerTag [%s]: off", server.label)
             return
         self._daily.start()
 
@@ -71,7 +88,7 @@ class ServerTag:
             log.info("ServerTag: first time wearing user=%s", member.id)
         if wearing and thank and await self.repo.tag_mark_thanked(self.guild_id, member.id, now):
             try:
-                await member.send(THANKS_DM)
+                await member.send(self.thanks_dm)
                 log.info("ServerTag: thanked user=%s", member.id)
             except Exception as e:
                 log.debug("ServerTag: thank-you DM failed user=%s (%s)", member.id, e)
@@ -85,7 +102,7 @@ class ServerTag:
             return
         guild = self.bot.get_guild(self.guild_id)
         if guild is None or guild.get_member(after.id) is None:
-            return  # only members of the EN server
+            return  # only members of this server
         try:
             await self.check_member(after)
         except Exception:
@@ -128,7 +145,7 @@ class ServerTag:
         if await self.check_member(member, thank=False):
             return None
         await self.repo.tag_mark_asked(self.guild_id, member.id, int(time.time()))
-        return TAG_ASK_LINE
+        return self.ask_line
 
     async def ask_line_for_recap(self, member: discord.Member, speaking_seconds: int) -> str | None:
         """For the weekly recap DM: 1h+ speakers who don't wear it, at most once every 4 weeks."""
@@ -143,4 +160,4 @@ class ServerTag:
         if state.get("last_asked_at") and now - int(state["last_asked_at"]) < ASK_EVERY_SECONDS:
             return None
         await self.repo.tag_mark_asked(self.guild_id, member.id, now)
-        return TAG_ASK_LINE
+        return self.ask_line

@@ -14,12 +14,7 @@ from zoneinfo import ZoneInfo
 
 import discord
 
-from config import (
-    CAFE_HOUR_DURATION_MIN,
-    CAFE_HOUR_VOICE_CHANNEL_ID,
-    MILESTONE_ANNOUNCE_CHANNEL_ID,
-    MILESTONE_ROLES,
-)
+from config import MILESTONE_ANNOUNCE_CHANNEL_ID, MILESTONE_ROLES
 from jobs.milestones import MILESTONE_START_KV
 
 log = logging.getLogger("commands.profile")
@@ -46,12 +41,12 @@ LABELS = {
     "milestone": ("Milestone", "Mijlpaal"),
     "people": ("People spoken with", "Mensen gesproken"),
     "streak": ("Weekly streak", "Weken op rij"),
-    "cafe": ("Café Hours joined", "Café Hours"),
+    "cafe": ("Café Hours joined", "Café-uren"),
     "achievements": ("Achievements", "Prestaties"),
     "none_yet": ("None yet. Join a voice channel to earn your first.", "Nog geen. Ga in een spraakkanaal voor je eerste."),
     "footer": ("Only your own progress. No rankings.", "Alleen je eigen voortgang. Geen ranglijst."),
     "share": ("Share", "Delen"),
-    "shared": ("Shared in #your-successes-and-stories.", "Gedeeld."),
+    "shared": ("Shared in #your-successes-and-stories.", "Gedeeld in #jouw-successen."),
 }
 
 
@@ -69,11 +64,17 @@ def fmt_duration(seconds: int) -> str:
     return f"{mins}m"
 
 
-def milestone_line(seconds: int, role_names: dict[int, str] | None = None) -> str:
+def milestone_line(
+    seconds: int,
+    role_names: dict[int, str] | None = None,
+    roles: tuple[tuple[int, str, int], ...] = MILESTONE_ROLES,
+    *,
+    is_nl: bool = False,
+) -> str:
     """'3h Speaker, 4h 10m of 10h' style: current tier and progress to the next.
     Uses the real Discord role names when known."""
     role_names = role_names or {}
-    tiers = [(t, role_names.get(rid) or name) for t, name, rid in MILESTONE_ROLES]
+    tiers = [(t, role_names.get(rid) or name) for t, name, rid in roles]
     current = None
     nxt = None
     for threshold, name in tiers:
@@ -81,6 +82,11 @@ def milestone_line(seconds: int, role_names: dict[int, str] | None = None) -> st
             current = (threshold, name)
         elif nxt is None:
             nxt = (threshold, name)
+    if is_nl:
+        cur_txt = current[1] if current else "Nog geen mijlpaal"
+        if nxt is None:
+            return f"{cur_txt} (hoogste mijlpaal bereikt)"
+        return f"{cur_txt}, {fmt_duration(seconds)} van {fmt_duration(nxt[0])}"
     cur_txt = current[1] if current else "No milestone yet"
     if nxt is None:
         return f"{cur_txt} (top milestone reached)"
@@ -117,7 +123,7 @@ async def build_profile_embed(bot: Any, member: discord.Member) -> discord.Embed
     repo = bot.repo
     guild_id = member.guild.id
     is_nl = guild_id == getattr(bot, "dutch_guild_id", None)
-    is_en = guild_id == getattr(bot, "guild_id", None)
+    server = (getattr(bot, "servers", None) or {}).get(guild_id)
     now = dt.datetime.now(tz=TZ)
 
     raw_start = await repo.kv_get(guild_id, MILESTONE_START_KV)
@@ -133,19 +139,21 @@ async def build_profile_embed(bot: Any, member: discord.Member) -> discord.Embed
     embed.set_thumbnail(url=member.display_avatar.url)
     embed.add_field(name=_t("total", is_nl), value=f"**{fmt_duration(total)}** ({_t('since', is_nl, date=start_date)})", inline=True)
     embed.add_field(name=_t("week", is_nl), value=f"**{fmt_duration(this_week)}**", inline=True)
-    if is_en:
+    roles = server.milestone_roles if server else ()
+    if any(rid for _t0, _n0, rid in roles):
         role_names = {}
-        for _thr, _name, rid in MILESTONE_ROLES:
+        for _thr, _name, rid in roles:
             role = member.guild.get_role(rid) if rid else None
             if role is not None:
                 role_names[rid] = role.name
-        embed.add_field(name=_t("milestone", is_nl), value=milestone_line(total, role_names), inline=False)
+        embed.add_field(name=_t("milestone", is_nl), value=milestone_line(total, role_names, roles, is_nl=is_nl), inline=False)
     embed.add_field(name=_t("people", is_nl), value=f"**{people}**", inline=True)
     week_word = ("week" if streak == 1 else "weeks") if not is_nl else ("week" if streak == 1 else "weken")
     embed.add_field(name=_t("streak", is_nl), value=f"**{streak}** {week_word}", inline=True)
-    if is_en and getattr(getattr(bot, "cafe_hour", None), "enabled", False):
+    cafe_hour = (getattr(bot, "cafe_hours", None) or {}).get(guild_id)
+    if cafe_hour is not None and cafe_hour.enabled:
         joined = await repo.profile_cafe_hours_joined(
-            guild_id, member.id, CAFE_HOUR_VOICE_CHANNEL_ID, CAFE_HOUR_DURATION_MIN * 60, CAFE_HOUR_MIN_SECONDS
+            guild_id, member.id, cafe_hour.voice_channel_id, cafe_hour.duration * 60, CAFE_HOUR_MIN_SECONDS
         )
         embed.add_field(name=_t("cafe", is_nl), value=f"**{joined}**", inline=True)
 
@@ -155,13 +163,12 @@ async def build_profile_embed(bot: Any, member: discord.Member) -> discord.Embed
         value="\n".join(f"🏅 {n}" for n in names) if names else _t("none_yet", is_nl),
         inline=False,
     )
-    if is_en:
-        server_tag = getattr(bot, "server_tag", None)
-        if server_tag is not None and server_tag.enabled:
-            from jobs.server_tag import wears_tag
+    server_tag = (getattr(bot, "server_tags", None) or {}).get(guild_id)
+    if server_tag is not None and server_tag.enabled:
+        from jobs.server_tag import wears_tag
 
-            if wears_tag(member, member.guild.id):
-                embed.description = "🧭 Wears the CAFE tag"
+        if wears_tag(member, member.guild.id):
+            embed.description = "🧭 Draagt de CAFE-tag" if is_nl else "🧭 Wears the CAFE tag"
     embed.set_footer(text=_t("footer", is_nl))
     return embed
 
@@ -178,24 +185,34 @@ class ShareProfileView(discord.ui.View):
     @discord.ui.button(label="Share", style=discord.ButtonStyle.primary, emoji="📣")
     async def share(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         if interaction.user.id != self.owner_id or not isinstance(interaction.user, discord.Member):
-            await interaction.response.send_message("This is someone else's profile.", ephemeral=True)
+            await interaction.response.send_message(
+                "Dit is het profiel van iemand anders." if self.is_nl else "This is someone else's profile.", ephemeral=True
+            )
             return
-        channel_id = MILESTONE_ANNOUNCE_CHANNEL_ID or SHARE_CHANNEL_ID_FALLBACK
-        channel = interaction.client.get_channel(channel_id) if not self.is_nl else None
-        if self.is_nl or not isinstance(channel, discord.TextChannel):
-            # The NL server has no shares channel yet: share in the channel where /profile was used.
+        if self.is_nl:
+            server = (getattr(interaction.client, "servers", None) or {}).get(interaction.guild_id)
+            channel_id = server.shoutout_channel_id if server else 0
+        else:
+            channel_id = MILESTONE_ANNOUNCE_CHANNEL_ID or SHARE_CHANNEL_ID_FALLBACK
+        channel = interaction.client.get_channel(channel_id) if channel_id else None
+        if not isinstance(channel, discord.TextChannel):
+            # No shares channel found: share in the channel where /profile was used.
             channel = interaction.channel
         try:
             embed = await build_profile_embed(interaction.client, interaction.user)
             await channel.send(
                 f"{interaction.user.mention} shared their speaking profile." if not self.is_nl
-                else f"{interaction.user.mention} deelt hun spreekprofiel.",
+                else f"Het spreekprofiel van {interaction.user.mention}:",
                 embed=embed,
                 allowed_mentions=discord.AllowedMentions.none(),
             )
         except Exception as e:
             log.warning("Profile: share failed user=%s (%s)", interaction.user.id, e)
-            await interaction.response.send_message("Sharing didn't work right now. Try again later.", ephemeral=True)
+            await interaction.response.send_message(
+                "Delen lukt nu even niet. Probeer het later opnieuw." if self.is_nl
+                else "Sharing didn't work right now. Try again later.",
+                ephemeral=True,
+            )
             return
         button.disabled = True
         await interaction.response.edit_message(view=self)

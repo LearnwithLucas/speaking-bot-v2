@@ -215,9 +215,10 @@ class VoiceTracker(BaseVoiceTracker):
             seconds = await self.repo.user_voice_seconds_since(member.guild.id, uid, since_epoch)
             message = _build_weekly_recap_message(seconds=seconds, is_nl=is_nl)
 
-            # Server Tag line (EN, 1h+ speakers who don't wear it, once every 4 weeks).
-            server_tag = getattr(self._bot, "server_tag", None) if self._bot else None
-            if server_tag is not None and not is_nl:
+            # Server Tag line (1h+ speakers who don't wear it, once every 4 weeks), per server.
+            server_tags = getattr(self._bot, "server_tags", None) if self._bot else None
+            server_tag = (server_tags or {}).get(member.guild.id)
+            if server_tag is not None and server_tag.enabled:
                 try:
                     from jobs.milestones import MILESTONE_START_KV
 
@@ -225,7 +226,7 @@ class VoiceTracker(BaseVoiceTracker):
                     speaking = await self.repo.user_voice_seconds_since(member.guild.id, uid, int(raw_start or 0))
                     line = await server_tag.ask_line_for_recap(member, speaking)
                     if line:
-                        tail = "\n\nSee your full profile: /profile"
+                        tail = "\n\nBekijk je hele profiel: /profile" if is_nl else "\n\nSee your full profile: /profile"
                         message = message.replace(tail, "") + "\n\n" + line + tail
                 except Exception:
                     log.exception("Weekly recap: server tag line failed user=%s", uid)

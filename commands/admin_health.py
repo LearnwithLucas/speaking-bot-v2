@@ -3,7 +3,7 @@ from __future__ import annotations
 import datetime as dt
 import logging
 import time
-from typing import Any
+from typing import Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import discord
@@ -13,6 +13,15 @@ from jobs.cafe_hour import summarize_sessions
 from commands.admin_refresh import ADMIN_LOGS_CHANNEL_ID, ADMIN_TESTING_CHANNEL_ID
 
 log = logging.getLogger(__name__)
+
+ServerChoice = Literal["en", "nl"]
+
+
+def _pick(bot: Any, attr: str, server: str) -> Any:
+    """The EN or NL instance of a per-server job (bot.cafe_hours, bot.update_dms, ...)."""
+    jobs = getattr(bot, attr, None) or {}
+    gid = getattr(bot, "dutch_guild_id", None) if server == "nl" else getattr(bot, "guild_id", None)
+    return jobs.get(gid) if gid else None
 
 
 def _amsterdam_now() -> dt.datetime:
@@ -156,6 +165,28 @@ async def setup(bot: Any) -> None:
             )
         except Exception:
             log.exception("adminhealth: host counts failed")
+        nl_gid = getattr(bot, "dutch_guild_id", None)
+        nl_server = (getattr(bot, "servers", None) or {}).get(nl_gid) if nl_gid else None
+        if nl_server is not None and nl_server.hosts_enabled:
+            try:
+                hosts = await bot.repo.host_invite_counts(nl_gid)
+                embed.add_field(
+                    name="Conversation Hosts (Dutch, all time)",
+                    value=f"Invites sent: **{hosts['sent']}**\nSaid yes: **{hosts['yes']}**\nApproved hosts: **{hosts['approved']}**",
+                    inline=False,
+                )
+            except Exception:
+                log.exception("adminhealth: NL host counts failed")
+        if nl_server is not None and nl_server.shoutouts_enabled:
+            try:
+                shout = await bot.repo.milestone_shoutout_counts(nl_gid, _period_start_epoch(7))
+                embed.add_field(
+                    name="Milestone shout-outs (Dutch)",
+                    value=f"Posted this week: **{shout['posted']}**\nMembers opted out: **{shout['opted_out']}**",
+                    inline=False,
+                )
+            except Exception:
+                log.exception("adminhealth: NL shout-out counts failed")
         try:
             shout = await bot.repo.milestone_shoutout_counts(bot.guild_id, _period_start_epoch(7))
             embed.add_field(
@@ -165,17 +196,19 @@ async def setup(bot: Any) -> None:
             )
         except Exception:
             log.exception("adminhealth: shout-out counts failed")
-        weekly_tip = getattr(bot, "weekly_tip", None)
-        if weekly_tip is not None:
-            from jobs.weekly_tip import TIPS
-
+        for srv in ("en", "nl"):
+            weekly_tip = _pick(bot, "weekly_tips", srv)
+            if weekly_tip is None or not weekly_tip.enabled:
+                continue
+            tips = weekly_tip.tips
             last = await weekly_tip.last_posted()
-            nxt = TIPS[await weekly_tip.next_index()][0]
+            nxt = tips[await weekly_tip.next_index()][0]
+            last_txt = (
+                f"Last posted: **{tips[last[2] % len(tips)][0]}** on <t:{last[1]}:D>" if last else "Last posted: none yet"
+            )
             embed.add_field(
-                name="Weekly tip",
-                value=(
-                    f"Last posted: **{TIPS[last[2]][0]}** on <t:{last[1]}:D>" if last else "Last posted: none yet"
-                ) + f"\nNext: **{nxt}** (Mondays 12:00)",
+                name=f"Weekly tip [{srv.upper()}]",
+                value=last_txt + f"\nNext: **{nxt}** (Mondays 12:00)",
                 inline=False,
             )
         if getattr(getattr(bot, "server_tag", None), "enabled", False):
@@ -200,10 +233,13 @@ async def setup(bot: Any) -> None:
                 )
             except Exception:
                 log.exception("adminhealth: server tag stats failed")
-        if getattr(getattr(bot, "cafe_hour", None), "enabled", False):
+        for srv in ("en", "nl"):
+            cafe_hour = _pick(bot, "cafe_hours", srv)
+            if cafe_hour is None or not cafe_hour.enabled:
+                continue
             try:
-                sessions = await bot.repo.cafe_hour_sessions_since(bot.guild_id, int(time.time()) - 14 * 86400)
-                embed.add_field(name="Café Hour (last 14 days)", value=summarize_sessions(sessions), inline=False)
+                sessions = await bot.repo.cafe_hour_sessions_since(cafe_hour.guild_id, int(time.time()) - 14 * 86400)
+                embed.add_field(name=f"Café Hour [{srv.upper()}] (last 14 days)", value=summarize_sessions(sessions), inline=False)
             except Exception:
                 log.exception("adminhealth: café hour summary failed")
         embed.add_field(name="Command usage, last 7 days", value=_format_commands(summary_7d), inline=False)
@@ -264,26 +300,30 @@ async def setup(bot: Any) -> None:
             bot, f"Milestone role cleanup by {interaction.user.mention}: {checked} checked, {fixed} fixed, {removed} removed."
         )
 
-    async def _admin_only(interaction: discord.Interaction) -> bool:
+    async def _admin_only(interaction: discord.Interaction, server: str = "en") -> Any:
+        """The Café Hour job for the chosen server, or None (after replying)."""
         if int(getattr(interaction, "channel_id", 0) or 0) != ADMIN_TESTING_CHANNEL_ID:
             await interaction.response.send_message(
                 "Use this in <#1205828956360548383> so admin actions stay in one place.",
                 ephemeral=True,
             )
-            return False
-        if not getattr(getattr(bot, "cafe_hour", None), "enabled", False):
+            return None
+        cafe_hour = _pick(bot, "cafe_hours", server)
+        if cafe_hour is None or not cafe_hour.enabled:
+            prefix = "NL_" if server == "nl" else ""
             await interaction.response.send_message(
-                "Café Hour is off. Set CAFE_HOUR_ENABLED=true and the other CAFE_HOUR_ values on Render.",
+                f"Café Hour [{server.upper()}] is off. Set {prefix}CAFE_HOUR_ENABLED=true and the other {prefix}CAFE_HOUR_ values on Render.",
                 ephemeral=True,
             )
-            return False
-        return True
+            return None
+        return cafe_hour
 
     @bot.tree.command(name="cafehour_status", description="Admin: next Café Hour, today's topic and recent sessions.")
-    async def cmd_cafehour_status(interaction: discord.Interaction) -> None:
-        if not await _admin_only(interaction):
+    async def cmd_cafehour_status(interaction: discord.Interaction, server: ServerChoice = "en") -> None:
+        cafe_hour = await _admin_only(interaction, server)
+        if cafe_hour is None:
             return
-        info = await bot.cafe_hour.status()
+        info = await cafe_hour.status()
         start = info["next"]
         lines = [
             f"Next session: <t:{int(start.timestamp())}:F> (<t:{int(start.timestamp())}:R>)"
@@ -303,28 +343,30 @@ async def setup(bot: Any) -> None:
         await interaction.response.send_message("\n".join(lines), ephemeral=True)
 
     @bot.tree.command(name="cafehour_skip", description="Admin: skip the next Café Hour (deletes its event, no ping).")
-    async def cmd_cafehour_skip(interaction: discord.Interaction) -> None:
-        if not await _admin_only(interaction):
+    async def cmd_cafehour_skip(interaction: discord.Interaction, server: ServerChoice = "en") -> None:
+        cafe_hour = await _admin_only(interaction, server)
+        if cafe_hour is None:
             return
-        start = await bot.cafe_hour.skip_next()
+        start = await cafe_hour.skip_next()
         await interaction.response.send_message(
             f"Skipped the session on <t:{int(start.timestamp())}:F>. The next one gets its event after that.",
             ephemeral=True,
         )
-        await _send_admin_log(bot, f"Café Hour on <t:{int(start.timestamp())}:F> skipped by {interaction.user.mention}.")
+        await _send_admin_log(bot, f"Café Hour [{server.upper()}] on <t:{int(start.timestamp())}:F> skipped by {interaction.user.mention}.")
 
     @bot.tree.command(name="cafehour_now", description="Admin: preview the Café Hour reminder and topic here (no ping).")
-    async def cmd_cafehour_now(interaction: discord.Interaction) -> None:
-        if not await _admin_only(interaction):
+    async def cmd_cafehour_now(interaction: discord.Interaction, server: ServerChoice = "en") -> None:
+        cafe_hour = await _admin_only(interaction, server)
+        if cafe_hour is None:
             return
-        reminder, topic, followup = await bot.cafe_hour.preview()
+        reminder, topic, followup = await cafe_hour.preview()
         await interaction.response.send_message(
             "**Test run.** This is what members would see. Nothing was posted elsewhere.",
             ephemeral=False,
         )
         none = discord.AllowedMentions.none()
-        await interaction.followup.send(f"**Reminder (#looking-for-a-partner, 15 min before):**\n{reminder}", allowed_mentions=none)
-        await interaction.followup.send(f"**Topic (Open Conversation chat, at the start):**\n{topic}", allowed_mentions=none)
+        await interaction.followup.send(f"**Reminder (partner channel, 15 min before):**\n{reminder}", allowed_mentions=none)
+        await interaction.followup.send(f"**Topic (voice channel chat, at the start):**\n{topic}", allowed_mentions=none)
         await interaction.followup.send(f"**Follow-up (after 30 min):**\n{followup}", allowed_mentions=none)
 
     async def _admin_channel(interaction: discord.Interaction) -> bool:
@@ -337,27 +379,35 @@ async def setup(bot: Any) -> None:
         return True
 
     @bot.tree.command(name="update_dm_preview", description="Admin: show who would get the update DM and the message. Sends nothing.")
-    async def cmd_update_dm_preview(interaction: discord.Interaction) -> None:
+    async def cmd_update_dm_preview(interaction: discord.Interaction, server: ServerChoice = "en") -> None:
         if not await _admin_channel(interaction):
             return
+        update_dm = _pick(bot, "update_dms", server)
+        if update_dm is None:
+            await interaction.response.send_message(f"No update DM for [{server.upper()}].", ephemeral=True)
+            return
         await interaction.response.defer(ephemeral=True)
-        members = await bot.update_dm.recipients()
+        members = await update_dm.recipients()
         await interaction.followup.send(
             f"**{len(members)}** members would get it (voice time in the last 60 days, still in the server, "
             f"not new this week, not opted out, not sent before). Nothing was sent.\n\n"
-            f"Message (with your name):\n>>> {bot.update_dm.text_for(interaction.user)}",
+            f"Message [{server.upper()}] (with your name):\n>>> {update_dm.text_for(interaction.user)}",
             ephemeral=True,
         )
 
     @bot.tree.command(name="update_dm_send", description="Admin: send the one-off update DM slowly in the background.")
-    async def cmd_update_dm_send(interaction: discord.Interaction) -> None:
+    async def cmd_update_dm_send(interaction: discord.Interaction, server: ServerChoice = "en") -> None:
         if not await _admin_channel(interaction):
             return
-        if bot.update_dm.running:
+        update_dm = _pick(bot, "update_dms", server)
+        if update_dm is None:
+            await interaction.response.send_message(f"No update DM for [{server.upper()}].", ephemeral=True)
+            return
+        if update_dm.running:
             await interaction.response.send_message("It's already sending. The summary will appear in admin-logs.", ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True)
-        members = await bot.update_dm.recipients()
+        members = await update_dm.recipients()
         if not members:
             await interaction.followup.send("Nobody left to send it to. It never goes to the same member twice.", ephemeral=True)
             return
@@ -365,37 +415,45 @@ async def setup(bot: Any) -> None:
         async def report(text: str) -> None:
             await _send_admin_log(bot, text)
 
-        bot.update_dm.start(members, report)
+        update_dm.start(members, report)
         minutes = max(1, round(len(members) * 4 / 60))
         await interaction.followup.send(
             f"Sending to **{len(members)}** members, one every 3 to 5 seconds (about {minutes} min). "
             "The summary will appear in admin-logs.",
             ephemeral=True,
         )
-        await _send_admin_log(bot, f"Update DM started by {interaction.user.mention} for {len(members)} members.")
+        await _send_admin_log(bot, f"Update DM [{server.upper()}] started by {interaction.user.mention} for {len(members)} members.")
 
     @bot.tree.command(name="weeklytip_now", description="Admin: post the next weekly tip in announcements now.")
-    async def cmd_weeklytip_now(interaction: discord.Interaction) -> None:
+    async def cmd_weeklytip_now(interaction: discord.Interaction, server: ServerChoice = "en") -> None:
         if not await _admin_channel(interaction):
             return
-        from jobs.weekly_tip import TIPS
-
-        index = await bot.weekly_tip.post_next()
+        weekly_tip = _pick(bot, "weekly_tips", server)
+        if weekly_tip is None or not weekly_tip.enabled:
+            await interaction.response.send_message(
+                f"Weekly tip [{server.upper()}] is off." + (" Set NL_WEEKLY_TIP_ENABLED=true on Render." if server == "nl" else ""),
+                ephemeral=True,
+            )
+            return
+        index = await weekly_tip.post_next()
         if index is None:
             await interaction.response.send_message("Couldn't post: announcements channel not found.", ephemeral=True)
             return
-        await interaction.response.send_message(f"Posted tip {index + 1}: **{TIPS[index][0]}**.", ephemeral=True)
+        await interaction.response.send_message(f"Posted tip {index + 1} [{server.upper()}]: **{weekly_tip.tips[index][0]}**.", ephemeral=True)
 
     @bot.tree.command(name="weeklytip_skip", description="Admin: skip the next tip in the rotation without posting it.")
-    async def cmd_weeklytip_skip(interaction: discord.Interaction) -> None:
+    async def cmd_weeklytip_skip(interaction: discord.Interaction, server: ServerChoice = "en") -> None:
         if not await _admin_channel(interaction):
             return
-        from jobs.weekly_tip import TIPS
-
-        index = await bot.weekly_tip.skip_next()
-        nxt = TIPS[await bot.weekly_tip.next_index()][0]
+        weekly_tip = _pick(bot, "weekly_tips", server)
+        if weekly_tip is None:
+            await interaction.response.send_message(f"No weekly tip for [{server.upper()}].", ephemeral=True)
+            return
+        tips = weekly_tip.tips
+        index = await weekly_tip.skip_next()
+        nxt = tips[await weekly_tip.next_index()][0]
         await interaction.response.send_message(
-            f"Skipped tip {index + 1}: **{TIPS[index][0]}**. Next Monday posts **{nxt}**.", ephemeral=True
+            f"Skipped tip {index + 1} [{server.upper()}]: **{tips[index][0]}**. Next Monday posts **{nxt}**.", ephemeral=True
         )
 
     await setup_admin_check(bot)
